@@ -60,7 +60,7 @@ cargo build --release --manifest-path ..\mikasa\Cargo.toml -p mikasa -p mikasa-l
 cargo build --release --manifest-path ..\mikasa\Cargo.toml -p astra-vm --bin mikasa-rt
 ```
 
-> Function keys, `Ctrl`/`Alt`/`Shift` shortcuts and mouse dragging need a Mikasa terminal library that reports them (mouse release, key chords). Use a Mikasa revision that includes that support.
+> Function keys, `Ctrl`/`Alt`/`Shift` shortcuts and mouse dragging need the Mikasa `main` branch from December 31, 2026 or later.
 
 Then, in the OpenBuild folder:
 
