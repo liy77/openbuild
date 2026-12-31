@@ -15,7 +15,7 @@ export type Turn = {
   model: string;
   headers?: Record<string, string>;
   system: string;
-  history: { role: string; content: string }[];
+  history: { role: string; content: any }[];
   mode: Mode;
   ctx: ToolContext;
   events: Events;

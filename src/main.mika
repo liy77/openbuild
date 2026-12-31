@@ -1,7 +1,7 @@
 // OpenBuild IDE — TUI Mikasa com mouse, árvore de arquivos, abas e paleta.
 import { Terminal, Key } from @terminal
 import { env, args, now_ms } from @std
-import { is_dir } from @fs
+import { is_dir, is_file } from @fs
 import {
     AppState,
     VIEW_WORKSPACE,
@@ -28,6 +28,7 @@ import chat from "./chat.mika"
 import field from "./field.mika"
 import overlay from "./overlay.mika"
 import finder from "./finder.mika"
+import gallery from "./media.mika"
 import panel from "./panel.mika"
 import i18n from "./i18n.mika"
 import clipboard from "./clipboard.mika"
@@ -62,6 +63,7 @@ func Vec<string> none() {
 }
 
 func void set_view(mut st: AppState, view: int) {
+    gallery.close(st.ux.media)
     st.view = view
     st.palette_open = false
     st.diff = []
@@ -181,6 +183,7 @@ func bool slash_command(mut st: AppState, text: string) {
     else if text == "/login" { start_login(st) }
     else if text == "/key" { start_key_capture(st) }
     else if text == "/lang" { set_language(st, !st.pt) }
+    else if text == "/paste" { paste_image(st, true) }
     else if text == "/mode" { cycle_mode(st) }
     else if text == "/plan" { st.harness.mode = "plan" }
     else if text == "/ask" { st.harness.mode = "ask" }
@@ -189,7 +192,7 @@ func bool slash_command(mut st: AppState, text: string) {
         chat_session.request_set_key(st.harness, "firecrawl", text.slice(11, text.byte_len()).trim())
         st.message = i18n.t(st.pt, "Firecrawl key saved", "Chave do Firecrawl salva")
     }
-    else { st.message = i18n.t(st.pt, "Commands: ", "Comandos: ") + "/new /plan /ask /auto /model /provider /login /key /firecrawl <key> /lang" }
+    else { st.message = i18n.t(st.pt, "Commands: ", "Comandos: ") + "/new /plan /ask /auto /paste /paste /model /provider /login /key /firecrawl <key> /lang" }
     return true
 }
 
@@ -205,8 +208,8 @@ func void cancel_agent(mut st: AppState) {
 }
 
 func void submit_chat(mut st: AppState) {
-    text = st.chat.text.trim()
-    if text == "" { return }
+    mut text = st.chat.text.trim()
+    if text == "" && st.ux.media.attach.len() == 0 { return }
     if st.thinking && !st.key_capture {
         st.message = i18n.t(st.pt, "Wait for the answer", "Espere a resposta")
         return
@@ -225,9 +228,15 @@ func void submit_chat(mut st: AppState) {
         return
     }
     if slash_command(st, text) { return }
+    text = take_image_paths(st, text)
+    mut images = ""
+    for path in st.ux.media.attach { images = images == "" ? path : images + "\n" + path }
+    st.ux.media.attach = []
+    st.ux.media.thumb = []
+    if text == "" { text = i18n.t(st.pt, "Look at the image.", "Veja a imagem.") }
     models = providers.models_for(st.catalog, pi)
     model = models.len() == 0 ? "default" : models[providers.clamp_index(st.model_sel, models.len())]
-    st.messages.push(chat.Message { role: "user", who: i18n.t(st.pt, "You", "Você"), text: text })
+    st.messages.push(chat.Message { role: "user", who: i18n.t(st.pt, "You", "Você"), text: text, images: images })
     st.thinking = true
     chat_session.send_chat(st.harness, provider, model, st.workspace, chat.history(st.messages))
 }
@@ -337,7 +346,8 @@ func void activate_row(mut st: AppState, at: int) {
     if parts[0] != "i" && parts[0] != "a" { return }
     st.ux.row_sel = at
     id = parts[1]
-    if id == "ui:lang" { set_language(st, !st.pt) }
+    if util.starts_with(id, "view:") { view_file(st, id.slice(5, id.byte_len()), artifact_files(st)) }
+    else if id == "ui:lang" { set_language(st, !st.pt) }
     else if id == "ui:icons" { cycle_icons(st) }
     else if id == "ui:provider" { cycle_provider(st) }
     else if id == "ui:model" { cycle_model(st) }
@@ -380,6 +390,19 @@ func void click_center(mut st: AppState, lay: layout.Layout, i: int, col: int) {
     if st.view == VIEW_AGENT_CHAT {
         if i == 0 { cycle_model(st) }
         else if i == lay.rows - 2 { field.click(st.chat, col - lay.center_x - 4, render.input_width(lay)) }
+        else if i < lay.rows - 3 {
+            count = st.ux.media.attach.len()
+            if count > 0 && i >= lay.rows - 4 - st.ux.media.thumb.len() { view_file(st, st.ux.media.attach[count - 1], st.ux.media.attach) }
+            else {
+                lines = render.transcript(st, lay.center - 2)
+                at = util.bound(lines.len() - (lay.rows - 4) - st.chat_scroll, 0, 100000) + i - 1
+                if i > 0 && at < lines.len() && lines[at].image != "" {
+                    mut one: Vec<string> = []
+                    one.push(lines[at].image)
+                    view_file(st, lines[at].image, one)
+                }
+            }
+        }
         return
     }
     if st.view == VIEW_WORKSPACE {
@@ -710,6 +733,103 @@ func void copy_line(mut st: AppState) {
     st.message = selected != "" ? i18n.t(st.pt, "Selection copied", "Seleção copiada") : i18n.t(st.pt, "Line copied", "Linha copiada")
 }
 
+/// Anexa a imagem da área de transferência; falso se não havia uma.
+func bool paste_image(mut st: AppState, say: bool) {
+    st.message = i18n.t(st.pt, "Reading the clipboard…", "Lendo a área de transferência…")
+    problem = gallery.add_clipboard(st.ux.media)
+    if problem == "" { st.message = i18n.t(st.pt, "Image attached · Enter sends", "Imagem anexada · Enter envia") }
+    else if problem == "none" { st.message = say ? i18n.t(st.pt, "No image in the clipboard", "Não há imagem na área de transferência") : "" }
+    else { st.message = problem }
+    return problem == ""
+}
+
+/// Caminhos de imagem digitados ou arrastados para o terminal viram anexos.
+func string take_image_paths(mut st: AppState, text: string) {
+    mut words: Vec<string> = []
+    mut word = ""
+    mut quoted = false
+    mut from = 0
+    for i in 0..text.byte_len() + 1 {
+        b = i < text.byte_len() ? text.byte_at(i) : 32
+        if b == 34 { quoted = !quoted }
+        if b == 32 && (!quoted || i == text.byte_len()) {
+            words.push(text.slice(from, i))
+            from = i + 1
+        }
+    }
+    mut kept = ""
+    for w in words {
+        mut path = w.replace("\"", "")
+        if util.starts_with(path, "@") { path = path.slice(1, path.byte_len()) }
+        if gallery.is_image(path) {
+            full = is_file(path) ? path : st.workspace + "\\" + path
+            if is_file(full) && gallery.add_file(st.ux.media, full) == "" { continue }
+        }
+        kept = kept == "" ? w : kept + " " + w
+    }
+    return kept
+}
+
+func void view_file(mut st: AppState, path: string, list: Vec<string>) {
+    lay = layout.of(st.ux.screen_w, st.ux.screen_h, st.left_collapsed, st.right_collapsed, st.ux.left_w, st.ux.right_w)
+    gallery.open(st.ux.media, path, lay.center - 2, lay.rows - 4)
+    st.ux.media.list = list
+    st.focus_pane = PANE_EDITOR
+}
+
+/// Teclas com o visualizador aberto; falso deixa a tecla seguir.
+func bool viewer_key(mut st: AppState, key: int) {
+    path = st.ux.media.path
+    armed = st.ux.media.armed
+    st.ux.media.armed = false
+    if key == Key::escape() || key == 113 { gallery.close(st.ux.media) }
+    else if key == Key::left() || key == Key::right() {
+        next = gallery.neighbor(st.ux.media, key == Key::left() ? -1 : 1)
+        if next != "" { view_file(st, next, st.ux.media.list) }
+    } else if key == Key::up() { st.ux.media.top = max(st.ux.media.top - 1, 0) }
+    else if key == Key::down() { st.ux.media.top = util.bound(st.ux.media.top + 1, 0, max(st.ux.media.rows.len() - 1, 0)) }
+    else if key == Key::page_up() { st.ux.media.top = max(st.ux.media.top - st.body_rows, 0) }
+    else if key == Key::page_down() { st.ux.media.top = util.bound(st.ux.media.top + st.body_rows, 0, max(st.ux.media.rows.len() - 1, 0)) }
+    else if key == 111 { chat_session.panel(st.harness, "artifacts", "external:" + path, st.workspace) }
+    else if key == 99 {
+        clipboard.copy(path)
+        st.message = i18n.t(st.pt, "Path copied", "Caminho copiado")
+    } else if key == 97 {
+        gallery.close(st.ux.media)
+        set_view(st, VIEW_AGENT_CHAT)
+        if gallery.is_image(path) { _ = gallery.add_file(st.ux.media, path) }
+        else { field.insert(st.chat, "@" + relative(st, path) + " ") }
+    } else if key == 101 && !gallery.is_image(path) {
+        gallery.close(st.ux.media)
+        st.view = VIEW_WORKSPACE
+        _ = data.open_path(st, path)
+    } else if key == 100 {
+        if !armed { st.ux.media.armed = true }
+        else {
+            chat_session.panel(st.harness, "artifacts", "delete:" + path, st.workspace)
+            gallery.close(st.ux.media)
+        }
+    } else {
+        return key < 256
+    }
+    return true
+}
+
+func string relative(st: AppState, path: string) {
+    root = st.workspace + "\\"
+    return util.starts_with(path, root) ? path.slice(root.byte_len(), path.byte_len()) : path
+}
+
+/// Os arquivos das linhas de artifacts, para andar com as setas.
+func Vec<string> artifact_files(st: AppState) {
+    mut out: Vec<string> = []
+    for row in st.ux.rows {
+        parts = util.split_tabs(row)
+        if util.starts_with(parts[1], "view:") { out.push(parts[1].slice(5, parts[1].byte_len())) }
+    }
+    return out
+}
+
 /// Texto colado entra como veio: sem fechar pares nem reindentar.
 func void paste_text(mut st: AppState, text: string) {
     if text == "" { return }
@@ -962,6 +1082,16 @@ func void handle_key(mut st: AppState, key: int) {
     st.ux.point_pending = false
     if key == 17 { request_quit(st); return }
     if st.palette_open { palette_key(st, key); return }
+    if st.ux.media.path != "" && viewer_key(st, key) { return }
+    if st.view == VIEW_AGENT_CHAT && st.focus_pane == PANE_EDITOR && !st.key_capture {
+        if key == ALT + 118 { _ = paste_image(st, true); return }
+        // Ctrl+V: imagem se houver, senão o texto.
+        if key == 22 {
+            if !paste_image(st, false) { paste_text(st, clipboard.paste()) }
+            return
+        }
+        if key == Key::escape() && st.ux.media.attach.len() > 0 { gallery.drop_last(st.ux.media); return }
+    }
     if st.harness.permission != "" && st.view == VIEW_AGENT_CHAT {
         if key == 121 || key == 115 { chat_session.control(st.harness, "permit", "yes") }
         else if key == 97 { chat_session.control(st.harness, "permit", "always") }
@@ -1153,6 +1283,7 @@ func main() {
             preview_path: "",
             preview_top: 0,
             preview_hit: -1,
+            media: gallery.empty(),
             recent: none(),
         },
     }

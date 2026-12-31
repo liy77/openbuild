@@ -280,7 +280,7 @@ pub func void harness_tick(mut st: AppState) {
     if !st.thinking || !st.harness.finished { return }
     mut text = st.harness.pending_text.trim()
     if text == "" { text = i18n.t(st.pt, "(empty response)", "(resposta vazia)") }
-    st.messages.push(chat.Message { role: "assistant", who: agent_name(st), text: text })
+    st.messages.push(chat.Message { role: "assistant", who: agent_name(st), text: text, images: "" })
     st.harness.pending_text = ""
     st.harness.busy = false
     st.thinking = false

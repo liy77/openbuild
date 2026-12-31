@@ -277,6 +277,7 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
                 if line.head { fg = line.mine ? p.accent : p.mocida }
                 else if util.starts_with(line.text, "  ⚙") { fg = p.muted }
                 else if util.starts_with(line.text, "  ✗") { fg = p.err }
+                if line.image != "" { fg = p.mocida }
                 put(term, row, x, util.pad_right(" " + line.text, w), fg, -1, line.head ? 1 : 0)
             } else {
                 empty_hint = lines.len() == 0 && i == 2 ? i18n.t(st.pt, "  Pick a provider and model on the left, then type below.", "  Escolha provedor e modelo à esquerda e digite abaixo.") : ""
@@ -420,6 +421,59 @@ func void file_row(term: Terminal, st: AppState, lay: layout.Layout, row: int, a
     put(term, row, x + after, util.pad_right(name, width - after - util.width_of(tail)) + tail, fg, bg, selected ? 1 : 0)
 }
 
+/// Cor dos 6 dígitos hexadecimais em `at`.
+func int hex_color(row: string, at: int) {
+    return 16777216 + util.hex_byte(row, at) * 65536 + util.hex_byte(row, at + 2) * 256 + util.hex_byte(row, at + 4)
+}
+
+/// Imagem em meios blocos: cada célula mostra dois pontos.
+func void draw_picture(term: Terminal, rows: Vec<string>, row: int, col: int, max_rows: int) {
+    for i in 0..min(rows.len(), max_rows) {
+        line = rows[i]
+        for x in 0..line.byte_len() / 12 {
+            put(term, row + i, col + x, "▀", hex_color(line, x * 12), hex_color(line, x * 12 + 6), 0)
+        }
+    }
+}
+
+/// Imagens anexadas, por cima do fim da conversa.
+func void draw_attachments(term: Terminal, st: AppState, lay: layout.Layout) {
+    p = theme.Palette::grok()
+    m = st.ux.media
+    if m.attach.len() == 0 || st.view != VIEW_AGENT_CHAT { return }
+    height = m.thumb.len() + 1
+    top = layout.ROW_BODY + lay.rows - 3 - height
+    if top <= layout.ROW_BODY + 1 { return }
+    for i in 0..height { put(term, top + i, lay.center_x, util.pad_right("", lay.center), p.text, -1, 0) }
+    label = i18n.t(st.pt, " images attached · click to view · Esc removes", " imagens anexadas · clique para ver · Esc remove")
+    put(term, top, lay.center_x + 1, util.clip_ascii("▣ ${m.attach.len()}" + label, lay.center - 2), p.mocida, -1, 1)
+    draw_picture(term, m.thumb, top + 1, lay.center_x + 2, m.thumb.len())
+}
+
+/// O visualizador de artifacts e imagens ocupa o painel do meio.
+func void draw_viewer(term: Terminal, st: AppState, lay: layout.Layout) {
+    p = theme.Palette::grok()
+    m = st.ux.media
+    x = lay.center_x
+    w = lay.center
+    for i in 0..lay.rows { put(term, layout.ROW_BODY + i, x, util.pad_right("", w), p.text, -1, 0) }
+    head = " " + util.file_name(m.path) + (m.info == "" ? "" : "   " + m.info)
+    put(term, layout.ROW_BODY, x, util.pad_right(util.clip_ascii(head, w), w), p.banner_fg, p.banner_bg, 1)
+    if m.picture {
+        wide = m.rows.len() > 0 ? m.rows[0].byte_len() / 12 : 0
+        draw_picture(term, m.rows, layout.ROW_BODY + 2, x + max((w - wide) / 2, 0), lay.rows - 4)
+    } else {
+        for i in 0..lay.rows - 4 {
+            at = m.top + i
+            if at >= m.rows.len() { break }
+            put(term, layout.ROW_BODY + 2 + i, x + 1, util.clip_ascii(m.rows[at], w - 2), p.text, -1, 0)
+        }
+    }
+    mut keys = i18n.t(st.pt, "O open · C path · A attach · E edit · ←→ · D del · Esc", "O abrir · C caminho · A anexar · E editar · ←→ · D apagar · Esc")
+    if m.armed { keys = i18n.t(st.pt, "Press D again to delete this file", "Aperte D de novo para apagar o arquivo") }
+    put(term, layout.ROW_BODY + lay.rows - 1, x + 1, util.clip_ascii(keys, w - 2), m.armed ? p.err : p.muted, -1, m.armed ? 1 : 0)
+}
+
 pub func void draw(st: AppState, term: Terminal) {
     p = theme.Palette::grok()
     w = term.width()
@@ -500,6 +554,9 @@ pub func void draw(st: AppState, term: Terminal) {
     }
 
 
+    if st.ux.media.path != "" { draw_viewer(term, st, lay) }
+    else { draw_attachments(term, st, lay) }
+
     note = finder.diag_at(st, st.editor.cursor_row)
     if note != "" && st.view == VIEW_WORKSPACE && st.confirm == "" { put(term, h - 1, 1, util.clip_ascii("● " + note, w), finder.diag_color(st, st.editor.cursor_row), -1, 1) }
     else { put(term, h - 1, 1, util.clip_ascii(st.message, w), p.ok, -1, 1) }
@@ -513,6 +570,6 @@ pub func void draw(st: AppState, term: Terminal) {
     if st.ux.ghost != "" && !st.palette_open && st.view == VIEW_WORKSPACE { draw_ghost(term, st, lay) }
     if st.lsp.completion_open && !st.palette_open && st.view == VIEW_WORKSPACE { finder.draw_completion(term, st, lay) }
     if st.palette_open { finder.draw(term, st, lay) }
-    place_cursor(term, st, lay)
+    if st.ux.media.path == "" || st.palette_open { place_cursor(term, st, lay) }
     _ = term.flush()
 }

@@ -1,6 +1,6 @@
 /** Linhas das abas Auto, Artifacts, Extensions e Settings: tipo, id e rótulo. */
 import { spawn } from "node:child_process";
-import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync, writeFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { CATALOG, addFromCatalog, scan, toggle } from "./extensions.js";
 import { ensure, home, local, prefs, readJson, savePrefs } from "./store.js";
@@ -96,9 +96,11 @@ function rowsOf(view: string, ctx: Ctx): Row[] {
     rows.push(["a", "auto-edit:user", t("+ Edit my automations (all projects)", "+ Editar minhas automações (todos os projetos)")]);
   } else if (view === "artifacts") {
     const list = artifacts(root);
-    rows.push(["h", "", t("ARTIFACTS  (click to open)", "ARTIFACTS  (clique para abrir)")]);
+    rows.push(["h", "", t(`ARTIFACTS  ${list.length}  (click to preview)`, `ARTIFACTS  ${list.length}  (clique para ver)`)]);
     for (const a of list.slice(0, 100)) {
-      rows.push(["i", `file:${a.file}`, `${a.name}   ${a.info.mtime.toLocaleString(pt ? "pt-BR" : "en-US")}   ${Math.ceil(a.info.size / 1024)} KB`]);
+      const mark = /\.(png|jpe?g|gif|bmp)$/i.test(a.name) ? "▣" : /\.(html?|svg)$/i.test(a.name) ? "◈" : /\.(md|txt|log)$/i.test(a.name) ? "≡" : "◇";
+      const size = a.info.size < 1024 ? `${a.info.size} B` : `${Math.ceil(a.info.size / 1024)} KB`;
+      rows.push(["i", `view:${a.file}`, `${mark} ${(a.name.length > 24 ? a.name.slice(0, 23) + "…" : a.name.padEnd(24))} ${size.padStart(8)}   ${a.info.mtime.toLocaleString(pt ? "pt-BR" : "en-US", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}`]);
     }
     if (!list.length) rows.push(["d", "", t("Ask the agent for a report, page or diagram: it is saved here.", "Peça ao agente um relatório, página ou diagrama: fica salvo aqui.")]);
     else rows.push(["h", "", ""], ["a", `external:${list[0].file}`, t("↗ Open the newest in its app (HTML opens the browser)", "↗ Abrir o mais novo no programa dele (HTML abre o navegador)")]);
@@ -159,6 +161,13 @@ export async function panel(view: string, action: string, ctx: Ctx, appRoot: str
   else if (verb === "external") {
     // Sem shell: o caminho não vira comando.
     spawn("explorer.exe", [arg], { detached: true, stdio: "ignore" }).unref();
+  } else if (verb === "delete") {
+    // Só apaga o que está dentro da pasta de artifacts.
+    const file = path.resolve(arg);
+    if (path.dirname(file).toLowerCase() === path.resolve(artifactsDir(root)).toLowerCase()) {
+      rmSync(file, { force: true });
+      reply.message = pt ? "artifact apagado" : "artifact deleted";
+    } else reply.message = pt ? "só artifacts podem ser apagados aqui" : "only artifacts can be deleted here";
   } else if (verb === "cfg") {
     if (arg === "mcp") reply.open = ensure(path.join(home(), "mcp.json"), { mcpServers: {} });
     else if (arg === "hooks") reply.open = ensure(path.join(home(), "hooks.json"), { PreToolUse: [], PostToolUse: [] });

@@ -87,8 +87,8 @@ pub func string harness_chat(id: int, provider: string, model: string, workspace
         + "\",\"workspace\":\"" + escape(workspace) + "\",\"messages\":[" + messages + "]}"
 }
 
-pub func string message(role: string, content: string) {
-    return "{\"role\":\"" + role + "\",\"content\":\"" + escape(content) + "\"}"
+pub func string message(role: string, content: string, images: string) {
+    return "{\"role\":\"" + role + "\",\"content\":\"" + escape(content) + "\",\"images\":\"" + escape(images) + "\"}"
 }
 
 pub func string cmd_definition(id: int, path: string, line: int, character: int) {

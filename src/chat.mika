@@ -6,12 +6,14 @@ pub class Message {
     role: string
     who: string
     text: string
+    images: string
 }
 
 pub class Line {
     text: string
     head: bool
     mine: bool
+    image: string
 }
 
 /// O histórico recente, pronto para o harness.
@@ -21,22 +23,25 @@ pub func string history(messages: Vec<Message>) {
     for i in first..messages.len() {
         m = messages[i]
         if out != "" { out = out + "," }
-        out = out + jsonline.message(m.role, m.text)
+        out = out + jsonline.message(m.role, m.text, m.images)
     }
     return out
 }
 
-func void block(mut out: Vec<Line>, who: string, text: string, mine: bool, width: int) {
-    out.push(Line { text: who, head: true, mine: mine })
+func void block(mut out: Vec<Line>, who: string, text: string, images: string, mine: bool, width: int) {
+    out.push(Line { text: who, head: true, mine: mine, image: "" })
+    for path in util.split_lines(images) {
+        out.push(Line { text: "  ▣ " + util.file_name(path) + "  (click to view)", head: false, mine: mine, image: path })
+    }
     mut body: Vec<string> = []
     util.wrap(body, text, width - 2)
-    for line in body { out.push(Line { text: "  " + line, head: false, mine: mine }) }
-    out.push(Line { text: "", head: false, mine: false })
+    for line in body { out.push(Line { text: "  " + line, head: false, mine: mine, image: "" }) }
+    out.push(Line { text: "", head: false, mine: false, image: "" })
 }
 
 pub func Vec<Line> layout(messages: Vec<Message>, pending_who: string, pending: string, width: int) {
     mut out: Vec<Line> = []
-    for m in messages { block(out, m.who, m.text, m.role == "user", width) }
-    if pending_who != "" { block(out, pending_who, pending, false, width) }
+    for m in messages { block(out, m.who, m.text, m.images, m.role == "user", width) }
+    if pending_who != "" { block(out, pending_who, pending, "", false, width) }
     return out
 }

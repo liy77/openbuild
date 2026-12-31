@@ -1,4 +1,6 @@
 // Em um módulo à parte para contar como um campo só no AppState (limite de 65 do AOT).
+import gallery from "./media.mika"
+
 /// Busca, hover e área de transferência.
 pub class Overlay {
     find: string
@@ -35,4 +37,5 @@ pub class Overlay {
     preview_top: int
     preview_hit: int
     recent: Vec<string>
+    media: gallery.Media
 }

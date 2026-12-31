@@ -1,0 +1,120 @@
+// Imagens anexadas ao chat e o visualizador de artifacts.
+import { env } from @std
+import { read, is_file } from @fs
+import shell from "./shell.mika"
+import util from "./util.mika"
+
+pub class Media {
+    attach: Vec<string>
+    thumb: Vec<string>
+    path: string
+    rows: Vec<string>
+    picture: bool
+    info: string
+    top: int
+    armed: bool
+    list: Vec<string>
+}
+
+pub func Media empty() {
+    return Media { attach: [], thumb: [], path: "", rows: [], picture: false, info: "", top: 0, armed: false, list: [] }
+}
+
+pub func bool is_image(path: string) {
+    mut ext = util.extension(path)
+    if ext == "PNG" { ext = "png" }
+    if ext == "JPG" || ext == "JPEG" { ext = "jpg" }
+    return ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "bmp"
+}
+
+func Vec<string> script(action: string, path: string, cols: int, rows: int) {
+    home = env("USERPROFILE")
+    argv: Vec<string> = ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", util.openbuild_root() + "\\tools\\image.ps1",
+        "-Action", action, "-Out", home + "\\.openbuild\\pasted", "-Cols", "${cols}", "-Rows", "${rows}"]
+    if path != "" {
+        argv.push("-Path")
+        argv.push(path)
+    }
+    return util.split_lines(shell.capture("powershell", argv, 15000).replace("\r", ""))
+}
+
+/// Anexa as imagens que o script devolveu; "" quando deu certo.
+func string take(mut m: Media, lines: Vec<string>) {
+    mut problem = "none"
+    for line in lines {
+        ok = util.starts_with(line, "ok|")
+        if ok {
+            m.attach.push(line.slice(3, line.byte_len()))
+            problem = ""
+        } else if util.starts_with(line, "err|") { problem = line.slice(4, line.byte_len()) }
+    }
+    if problem == "" { thumbnail(m) }
+    return problem
+}
+
+pub func string add_clipboard(mut m: Media) {
+    return take(m, script("clipboard", "", 1, 1))
+}
+
+pub func string add_file(mut m: Media, path: string) {
+    return take(m, script("file", path, 1, 1))
+}
+
+func void thumbnail(mut m: Media) {
+    m.thumb = []
+    if m.attach.len() == 0 { return }
+    lines = script("preview", m.attach[m.attach.len() - 1], 28, 6)
+    for line in lines {
+        if !util.starts_with(line, "size ") && !util.starts_with(line, "err") { m.thumb.push(line) }
+    }
+}
+
+pub func void drop_last(mut m: Media) {
+    mut left: Vec<string> = []
+    for i in 0..m.attach.len() - 1 { left.push(m.attach[i]) }
+    m.attach = left
+    thumbnail(m)
+}
+
+pub func void open(mut m: Media, path: string, cols: int, rows: int) {
+    m.path = path
+    m.rows = []
+    m.top = 0
+    m.armed = false
+    m.info = ""
+    m.picture = is_image(path)
+    if !is_file(path) {
+        m.picture = false
+        m.rows.push("(file not found)")
+        return
+    }
+    if m.picture {
+        for line in script("preview", path, cols, rows) {
+            if util.starts_with(line, "size ") { m.info = line.slice(5, line.byte_len()).replace(" ", " × ") + " px" }
+            else if util.starts_with(line, "err") {
+                m.picture = false
+                m.rows.push(line.replace("|", ": "))
+            } else { m.rows.push(line) }
+        }
+        return
+    }
+    blob = read(path)
+    for line in util.split_lines(blob.replace("\r", "").replace("\t", "    ")) {
+        if m.rows.len() >= 2000 { break }
+        m.rows.push(line)
+    }
+    m.info = "${m.rows.len()} lines"
+}
+
+pub func void close(mut m: Media) {
+    m.path = ""
+    m.rows = []
+    m.list = []
+}
+
+/// O anterior ou o próximo da lista em que o arquivo foi aberto.
+pub func string neighbor(m: Media, delta: int) {
+    at = util.index_of(m.list, m.path)
+    if at < 0 || m.list.len() < 2 { return "" }
+    return m.list[(at + delta + m.list.len()) % m.list.len()]
+}

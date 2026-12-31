@@ -169,7 +169,23 @@ function resolveKey(cfg: ProvidersCfg, provider: Provider) {
   return ev ? process.env[ev] || "" : "";
 }
 
-type ChatMsg = { role: string; content: string };
+type ChatMsg = { role: string; content: any; images?: string };
+
+/** Imagens anexadas viram blocos no formato de cada API. */
+function withImages(history: ChatMsg[], wire: "anthropic" | "openai") {
+  return history.map(({ images, ...m }) => {
+    const files = String(images || "").split("\n").filter((f) => f && existsSync(f));
+    if (!files.length) return m;
+    const blocks: any[] = files.map((file) => {
+      const type = /\.jpe?g$/i.test(file) ? "image/jpeg" : "image/png";
+      const data = readFileSync(file).toString("base64");
+      return wire === "anthropic"
+        ? { type: "image", source: { type: "base64", media_type: type, data } }
+        : { type: "image_url", image_url: { url: `data:${type};base64,${data}` } };
+    });
+    return { role: m.role, content: [...blocks, { type: "text", text: m.content }] };
+  });
+}
 
 const opencodeSession = randomUUID();
 
@@ -248,7 +264,7 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
   if (last?.role === "user") last.content = attach(root, last.content);
 
   if (provider.id === "grok_daemon" || provider.id === "local_acp") {
-    const rpc = await runDaemonRpc({ cmd: "chat", workspace: root, model, messages: history });
+    const rpc = await runDaemonRpc({ cmd: "chat", workspace: root, model, messages: history.map(({ images, ...m }) => (images ? { ...m, content: `${m.content}\n[images: ${images}]` } : m)) });
     if (rpc.text) reply(id, { event: "token", text: String(rpc.text) });
     if (!rpc.ok && rpc.error) reply(id, { event: "error", message: String(rpc.error) });
     else reply(id, { event: "done" });
@@ -278,7 +294,7 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
       system,
       extra,
       maxSteps: prefs().maxSteps,
-      history,
+      history: withImages(history, wire),
       mode,
       ctx: { root, signal: controller.signal, firecrawlKey: process.env.FIRECRAWL_API_KEY || loadCreds(cfg).firecrawl || "" },
       events: {

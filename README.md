@@ -40,7 +40,8 @@ Mouse and keyboard editing · language servers · AI suggestions · a tool-using
 **Agent**
 - Reads, searches, edits and runs commands in your project, asking first
 - Web search and fetch through Firecrawl or SearXNG
-- Skills, MCP servers, hooks, plugins, automations and artifacts
+- Paste images into the chat and see them in the terminal
+- Skills, MCP servers, hooks, plugins, automations and an artifact viewer
 
 ## Requirements
 
@@ -126,6 +127,14 @@ Windows Terminal keeps some chords for itself. Hold `Shift` while dragging to se
 ## Agent
 
 `Shift+Tab` in the chat switches between **ask** (confirm changes), **auto** and **plan** (read only). `Esc` cancels. `@path` attaches a file.
+
+### Images
+
+In the chat, `Alt+V` (or `/paste`, or `Ctrl+V` when the terminal passes it through) attaches the image in your clipboard. Typing or dragging an image path into the message attaches it too. Click a thumbnail or an image in the conversation to view it; `Esc` removes the last attachment. Images are sent to the model you selected, and copies are kept in `%USERPROFILE%\.openbuild\pasted`.
+
+### Artifacts
+
+Click an artifact to preview it: `O` opens it in its app, `C` copies the path, `A` attaches it to the chat, `E` edits a text file, arrows move between files and `D` twice deletes it.
 
 | Tab | What it holds |
 |---|---|
