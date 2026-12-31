@@ -1,0 +1,32 @@
+// Painel AGENTS: nova conversa, provedores e modelos.
+import i18n from "./i18n.mika"
+import providers from "./providers.mika"
+import { AppState } from "./state.mika"
+
+pub class Row {
+    text: string
+    kind: string
+    index: int
+}
+
+pub func Vec<Row> rows(st: AppState) {
+    mut out: Vec<Row> = []
+    out.push(Row { text: i18n.t(st.pt, "+ New chat", "+ Nova conversa"), kind: "new", index: 0 })
+    out.push(Row { text: "", kind: "space", index: 0 })
+    out.push(Row { text: i18n.t(st.pt, "PROVIDER", "PROVEDOR"), kind: "title", index: 0 })
+    for i in 0..st.catalog.ids.len() {
+        mark = i == st.provider_sel ? "● " : "○ "
+        out.push(Row { text: mark + st.catalog.labels[i], kind: "provider", index: i })
+        if st.catalog.ids[i] == "grok_build" && st.harness.account != "" {
+            out.push(Row { text: "  ↳ " + st.harness.account, kind: "title", index: 0 })
+        }
+    }
+    out.push(Row { text: "", kind: "space", index: 0 })
+    out.push(Row { text: i18n.t(st.pt, "MODEL", "MODELO"), kind: "title", index: 0 })
+    models = providers.models_for(st.catalog, st.provider_sel)
+    for i in 0..models.len() {
+        mark = i == st.model_sel ? "● " : "○ "
+        out.push(Row { text: mark + models[i], kind: "model", index: i })
+    }
+    return out
+}

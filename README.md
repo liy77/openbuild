@@ -1,0 +1,151 @@
+<div align="center">
+
+<img src="assets/openbuild.png" alt="OpenBuild" width="128">
+
+# OpenBuild
+
+**A terminal IDE with a built-in coding agent, written in [Mikasa](https://github.com/liy77/mikasa).**
+
+Mouse and keyboard editing · language servers · AI suggestions · a tool-using agent · one native `.exe`
+
+</div>
+
+```text
+ OPENBUILD · my-project            Code  Search  Auto  Git  Links  Settings  Chat  Artifacts  Extensions
+  main.mika ●
+ AGENTS  «          │ src › main.mika                                     │ FILES  »
+ + New chat         │  1  import util from "./util.mika"                  │ ▸ assets
+                    │  2                                                  │ ▾ src
+ PROVIDER           │  3  func main() {                                   │     main.mika
+ ● Grok Build       │  4      x = util.                                   │     util.mika
+ ○ Anthropic        │             ╭─ 1/2 ──────────────────────╮          │
+ ○ OpenAI           │             │ ƒ bound            func    │          │
+                    │             │ ƒ shout            func    │          │
+ MODEL              │             ╰────────────────────────────╯          │
+```
+
+## Features
+
+**Editor**
+- Syntax highlighting, tabs, undo/redo, auto-closing pairs and block indentation
+- Mouse selection, double click, `Shift`+arrows, system clipboard
+- Completion at the cursor, hover, go to definition and diagnostics through LSP (Mikasa, Rust, TypeScript, Python, Go and more)
+- Gray inline AI suggestions, accepted with `Tab`
+
+**Navigation**
+- A Telescope-style finder with preview: files, text, symbols, tabs, problems and commands
+- File tree with icons and Git status, resizable and collapsible side panels
+- Git diff view and project search
+
+**Agent**
+- Reads, searches, edits and runs commands in your project, asking first
+- Web search and fetch through Firecrawl or SearXNG
+- Skills, MCP servers, hooks, plugins, automations and artifacts
+
+## Requirements
+
+| | |
+|---|---|
+| System | Windows 10/11 x64, Windows Terminal recommended, at least 60×16 |
+| Node.js | 22 or newer |
+| Mikasa | built in a sibling folder (`..\mikasa`), or `MIKASA_BIN` pointing to `mikasa.exe` |
+| Optional | [`ripgrep`](https://github.com/BurntSushi/ripgrep) for text search, a [Nerd Font](https://www.nerdfonts.com/) for icons, the language servers you need |
+
+## Install
+
+```powershell
+git clone https://github.com/liy77/mikasa ..\mikasa
+cargo build --release --manifest-path ..\mikasa\Cargo.toml -p mikasa -p mikasa-lsp
+cargo build --release --manifest-path ..\mikasa\Cargo.toml -p astra-vm --bin mikasa-rt
+```
+
+> Function keys, `Ctrl`/`Alt`/`Shift` shortcuts and mouse dragging need a Mikasa terminal library that reports them (mouse release, key chords). Use a Mikasa revision that includes that support.
+
+Then, in the OpenBuild folder:
+
+```powershell
+.\scripts\install-alias.ps1
+```
+
+Open a new terminal and run `openbuild` in any project, or `openbuild C:\path\to\project`.
+To only build the executable, run `.\scripts\build.ps1`; it writes `dist\openbuild.exe`.
+
+### Icons
+
+File icons need a Nerd Font in the terminal. `.mika` files use a glyph from `assets/fonts/MikasaIcons2.ttf`: install that font and add it as a fallback in Windows Terminal, then restart the terminal completely.
+
+```json
+"font": { "face": "Cascadia Mono, Symbols Nerd Font Mono, Mikasa Icons" }
+```
+
+Without these fonts the app still works; set icons to plain in **Settings**.
+
+## Connect a model
+
+Pick a provider and model in the left panel, then type `/key` in the chat, or set its variable:
+
+| Provider | Variable |
+|---|---|
+| xAI (also used by Grok Build) | `XAI_API_KEY` |
+| Anthropic | `ANTHROPIC_API_KEY` |
+| OpenAI | `OPENAI_API_KEY` |
+| OpenRouter | `OPENROUTER_API_KEY` |
+| Gemini | `GEMINI_API_KEY` |
+| OpenCode | `OPENCODE_API_KEY` |
+
+`/login` signs in to Grok Build and shows your account name. Chat and suggestions with Grok Build still go through the xAI API, so they need an xAI key.
+
+Keys typed with `/key` are saved as plain JSON in `%USERPROFILE%\.openbuild\credentials.json`.
+
+> **Privacy:** inline suggestions send the code around the cursor to the selected provider each time you pause, and use your credits. Turn them off in **Settings**.
+
+## Shortcuts
+
+| Keys | Action |
+|---|---|
+| `Ctrl+P` / `F1` | Find a file / command palette |
+| `F4`, `F6`, `F7`, `F8` | Find text, symbols, tabs, problems |
+| `Ctrl+S`, `Ctrl+Z`, `Ctrl+Y` | Save, undo, redo |
+| `Ctrl+Space` | Completion |
+| `Ctrl+K`, `F12` | Hover, go to definition |
+| `Ctrl+F`, `F3`, `Ctrl+G` | Find, next, go to line |
+| `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | Select all, copy, cut, paste |
+| `Ctrl+Left/Right` | Move by word |
+| `Ctrl+/` | Toggle comment |
+| `Alt+Up/Down`, `Shift+Alt+Up/Down` | Move / duplicate line |
+| `Ctrl+Shift+K`, `Ctrl+Enter` | Delete line, new line below |
+| `Ctrl+W`, `Ctrl+PageUp/PageDown` | Close / switch tab |
+| `Ctrl+B`, `Ctrl+J`, `Ctrl+L` | Files panel, agents panel, chat |
+| `Alt+Left/Right` | Resize panels (outside the editor), or drag the borders |
+| `Ctrl+Q` | Quit |
+
+In the finder, `Tab` or a prefix changes the source: `#` text, `@` symbols, `=` tabs, `!` problems, `>` commands, `:` line, `/` find in file.
+
+Windows Terminal keeps some chords for itself. Hold `Shift` while dragging to select anywhere on screen with the terminal's own selection.
+
+## Agent
+
+`Shift+Tab` in the chat switches between **ask** (confirm changes), **auto** and **plan** (read only). `Esc` cancels. `@path` attaches a file.
+
+| Tab | What it holds |
+|---|---|
+| **Auto** | automations from `.openbuild/automations.json` |
+| **Artifacts** | files the agent saved in `.openbuild/artifacts` |
+| **Extensions** | skills, MCP servers, hooks, plugins and a small catalog |
+| **Settings** | language (English / Português), icons, agent and web options |
+
+Hooks, MCP servers and plugins that come from a project stay off until you turn them on.
+
+For web search, use `/firecrawl <key>`, `FIRECRAWL_URL` for a self-hosted Firecrawl, or `SEARXNG_URL`.
+
+## Project layout
+
+```text
+src/       the TUI, in Mikasa
+tools/     Node side: agent harness, LSP bridge, ACP bridge
+config/    providers, language servers, icons
+scripts/   build, install, icon and font generators
+assets/    logo, application icon, fonts
+```
+
+Working on OpenBuild itself? See [AGENTS.md](AGENTS.md).

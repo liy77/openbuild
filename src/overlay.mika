@@ -1,0 +1,38 @@
+// Em um módulo à parte para contar como um campo só no AppState (limite de 65 do AOT).
+/// Busca, hover e área de transferência.
+pub class Overlay {
+    find: string
+    mouse_row: int
+    mouse_col: int
+    point_key: string
+    point_pending: bool
+    point_row: int
+    point_col: int
+    popup: Vec<string>
+    popup_row: int
+    popup_col: int
+    screen_w: int
+    screen_h: int
+    clip: string
+    rows: Vec<string>
+    row_sel: int
+    row_scroll: int
+    key_target: string
+    grep_pending: bool
+    ghost: string
+    drag: int
+    selecting: bool
+    click_at: int
+    click_cell: int
+    left_w: int
+    right_w: int
+    ghost_pending: bool
+    ghost_row: int
+    ghost_col: int
+    ghost_path: string
+    preview: Vec<string>
+    preview_path: string
+    preview_top: int
+    preview_hit: int
+    recent: Vec<string>
+}

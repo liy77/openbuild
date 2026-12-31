@@ -1,0 +1,17 @@
+// Área de transferência do Windows: Ctrl+V é do terminal, então quem copia somos nós.
+import { env } from @std
+import { write } from @fs
+import shell from "./shell.mika"
+
+pub func void copy(text: string) {
+    home = env("USERPROFILE")
+    if home == "" { return }
+    temp = home + "\\.openbuild-clip"
+    if write(temp, text) {
+        _ = shell.capture("powershell", ["-NoProfile", "-Command", "Get-Content -Raw -Encoding UTF8 -LiteralPath '" + temp + "' | Set-Clipboard"], 5000)
+    }
+}
+
+pub func string paste() {
+    return shell.capture("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw"], 5000).trim_end()
+}

@@ -1,0 +1,22 @@
+{
+  "title": "OpenBuild",
+  "discord": {
+    "enabled": true,
+    "detail": "OpenBuild IDE",
+    "largeImage": "openbuild",
+    "useMikasaExtension": true
+  },
+  "agents": {
+    "grokDaemonRoot": "%USERPROFILE%\\.grok\\agent-host-daemon"
+  },
+  "ui": {
+    "leftRatio": 28,
+    "rightRatio": 30,
+    "refreshMs": 1200
+  },
+  "automations": [
+    { "id": "sync-mocida", "label": "Sync Mocida (WSL)", "cmd": "wsl", "args": ["bash", "-lc", "cd ~/mocida && ./sync-from-windows.sh"] },
+    { "id": "mikasa-check", "label": "Mikasa check workspace", "cmd": "mikasa", "args": ["check", "."] },
+    { "id": "host-daemon", "label": "Status Grok agent host", "cmd": "powershell", "args": ["-NoProfile", "-Command", "Get-Process grok-agents -ErrorAction SilentlyContinue | Format-Table -AutoSize"] }
+  ]
+}

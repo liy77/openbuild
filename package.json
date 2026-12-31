@@ -1,0 +1,17 @@
+{
+  "name": "openbuild",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:exe": "powershell -NoProfile -File scripts/build.ps1",
+    "acp": "tsx tools/acp-bridge.ts",
+    "harness": "tsx tools/agent-harness.ts",
+    "lsp-bridge": "tsx tools/lsp-bridge.ts",
+    "gen-icons": "tsx scripts/gen-icons.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

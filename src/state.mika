@@ -1,0 +1,84 @@
+// Estado da IDE.
+import ed from "./editor.mika"
+import lsp_session from "./lsp_session.mika"
+import chat_session from "./chat_session.mika"
+import providers from "./providers.mika"
+import field from "./field.mika"
+import overlay from "./overlay.mika"
+import chat from "./chat.mika"
+
+pub const VIEW_WORKSPACE: int = 0
+pub const VIEW_SEARCH: int = 1
+pub const VIEW_AUTOMATIONS: int = 2
+pub const VIEW_GIT: int = 3
+pub const VIEW_CONNECTIONS: int = 4
+pub const VIEW_SETTINGS: int = 5
+pub const VIEW_AGENT_CHAT: int = 6
+pub const VIEW_ARTIFACTS: int = 7
+pub const VIEW_EXTENSIONS: int = 8
+
+pub const PANE_AGENTS: int = 0
+pub const PANE_EDITOR: int = 1
+pub const PANE_FILES: int = 2
+
+pub class AppState {
+    workspace: string
+    view: int
+    focus_pane: int
+    left_collapsed: bool
+    right_collapsed: bool
+    agent_sel: int
+    agent_scroll: int
+    file_sel: int
+    file_scroll: int
+    auto_sel: int
+    search: field.Field
+    searched: string
+    message: string
+    pt: bool
+    icons_mode: string
+    nerd: bool
+    file_indent: Vec<string>
+    git_paths: Vec<string>
+    git_codes: Vec<string>
+    files: Vec<string>
+    file_paths: Vec<string>
+    file_dirs: Vec<string>
+    expanded: Vec<string>
+    tabs: Vec<string>
+    git_branch: string
+    git_status: Vec<string>
+    diff: Vec<string>
+    diff_scroll: int
+    search_hits: Vec<string>
+    wsl_line: string
+    docker_line: string
+    discord_line: string
+    automations: Vec<string>
+    editor: ed.EditorBuffer
+    lsp: lsp_session.LspSession
+    lsp_sync_hold: int
+    search_sel: int
+    dirty_refresh: bool
+    catalog: providers.ProviderCatalog
+    provider_sel: int
+    model_sel: int
+    messages: Vec<chat.Message>
+    thinking: bool
+    chat: field.Field
+    chat_scroll: int
+    key_capture: bool
+    harness: chat_session.HarnessSession
+    hover_row: int
+    hover_col: int
+    body_rows: int
+    edit_width: int
+    palette_open: bool
+    palette: field.Field
+    palette_all: Vec<string>
+    palette_items: Vec<string>
+    palette_sel: int
+    confirm: string
+    quit: bool
+    ux: overlay.Overlay
+}

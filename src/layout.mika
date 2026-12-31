@@ -1,0 +1,71 @@
+// Geometria da tela: o desenho e o mouse usam as mesmas contas.
+import util from "./util.mika"
+
+pub const ROW_HEADER: int = 1
+pub const ROW_TABS: int = 2
+pub const ROW_TITLES: int = 3
+pub const ROW_BODY: int = 4
+pub const GUTTER: int = 6
+
+pub class Layout {
+    w: int
+    h: int
+    left: int
+    right: int
+    center_x: int
+    center: int
+    right_x: int
+    rows: int
+}
+
+pub func Layout of(w: int, h: int, left_collapsed: bool, right_collapsed: bool, left_w: int, right_w: int) {
+    // 0 = largura automática; a escolhida nunca toma o espaço do editor.
+    most = max(w / 2 - 10, 14)
+    left = left_collapsed ? 2 : (left_w > 0 ? util.bound(left_w, 14, most) : util.bound(w * 24 / 100, 20, 32))
+    right = right_collapsed ? 2 : (right_w > 0 ? util.bound(right_w, 14, most) : util.bound(w * 28 / 100, 22, 40))
+    return Layout {
+        w: w,
+        h: h,
+        left: left,
+        right: right,
+        center_x: left + 2,
+        center: w - left - right - 2,
+        right_x: w - right + 1,
+        rows: h - 2 - ROW_BODY,
+    }
+}
+
+pub func Vec<string> view_labels(pt: bool) {
+    if pt { return [" Código ", " Busca ", " Auto ", " Git ", " Links ", " Config ", " Chat ", " Artifacts ", " Extensões "] }
+    return [" Code ", " Search ", " Auto ", " Git ", " Links ", " Settings ", " Chat ", " Artifacts ", " Extensions "]
+}
+
+/// Coluna onde começa o botão da vista `index` no cabeçalho.
+pub func int view_col(w: int, index: int, pt: bool) {
+    labels = view_labels(pt)
+    mut total = 0
+    for label in labels { total += util.width_of(label) }
+    mut col = w - total + 1
+    for i in 0..index { col += util.width_of(labels[i]) }
+    return col
+}
+
+pub func string tab_label(path: string) {
+    return "    " + util.clip_ascii(util.file_name(path), 24) + " × "
+}
+
+pub class Box {
+    col: int
+    row: int
+    width: int
+}
+
+/// Caixa do buscador: a linha do campo é a `row`.
+pub func Box palette_box(w: int) {
+    width = util.bound(w - 8, 40, 150)
+    return Box { col: (w - width) / 2 + 1, row: 4, width: width }
+}
+
+pub func int palette_rows(h: int) {
+    return util.bound(h - 10, 4, 32)
+}

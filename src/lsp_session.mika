@@ -1,0 +1,372 @@
+// Sessão contínua mikasa-lsp via tools/lsp-bridge.ts (tsx) e proc_spawn (@std).
+import { env, proc_spawn, proc_write_line, proc_try_stdout, proc_alive, proc_kill } from @std
+import jsonline from "./jsonline.mika"
+import util from "./util.mika"
+pub const NO_MEMBERS: string = "(no members here)"
+
+pub class LspSession {
+    handle: int
+    ready: bool
+    next_id: int
+    bridge_path: string
+    completions: Vec<string>
+    completion_open: bool
+    hover_text: string
+    hover_ready: bool
+    complete_prefix: string
+    complete_all: Vec<string>
+    complete_sel: int
+    waiting: bool
+    pending: bool
+    diags: Vec<string>
+    diag_uri: string
+    def_path: string
+    def_line: int
+    active_bucket: string
+    status: string
+}
+
+pub func LspSession offline() {
+    empty: Vec<string> = []
+    return LspSession {
+        handle: -1,
+        ready: false,
+        next_id: 1,
+        bridge_path: "",
+        completions: empty,
+        completion_open: false,
+        hover_text: "",
+        hover_ready: false,
+        complete_prefix: "",
+        complete_all: [],
+        complete_sel: 0,
+        waiting: false,
+        pending: false,
+        diags: [],
+        diag_uri: "",
+        def_path: "",
+        def_line: 0,
+        active_bucket: "",
+        status: "LSP offline",
+    }
+}
+
+func string tsx_runner() {
+    root = util.openbuild_root()
+    if root != "" { return root + "\\node_modules\\.bin\\tsx.cmd" }
+    return "tsx"
+}
+
+pub func string bridge_script() {
+    root = util.openbuild_root()
+    if root != "" { return root + "\\tools\\lsp-bridge.ts" }
+    return "tools\\lsp-bridge.ts"
+}
+
+pub func bool start(mut s: LspSession, workspace: string) {
+    if s.handle >= 0 && proc_alive(s.handle) {
+        s.ready = true
+        return true
+    }
+    s.bridge_path = bridge_script()
+    mut argv: Vec<string> = []
+    argv.push(s.bridge_path)
+    mut h = proc_spawn(tsx_runner(), argv, workspace)
+    if h < 0 {
+        s.status = "LSP: could not start the bridge"
+        return false
+    }
+    s.handle = h
+    id = s.next_id
+    s.next_id += 1
+    if !proc_write_line(h, jsonline.cmd_init(id, workspace)) {
+        s.status = "LSP: init failed"
+        return false
+    }
+    s.ready = true
+    s.status = "LSP: bridge up"
+    drain(s, 4)
+    return true
+}
+
+pub func void stop(mut s: LspSession) {
+    if s.handle >= 0 {
+        if proc_alive(s.handle) { proc_kill(s.handle) }
+        s.handle = -1
+    }
+    s.ready = false
+    s.status = "LSP stopped"
+}
+
+pub func void drain(mut s: LspSession, budget: int) {
+    mut n = 0
+    while n < budget {
+        line = proc_try_stdout(s.handle)
+        if line == "" { break }
+        handle_line(s, line)
+        n += 1
+    }
+}
+
+func void handle_line(mut s: LspSession, line: string) {
+    if line.contains("\"event\":\"diagnostics\"") {
+        read_diagnostics(s, line)
+        return
+    }
+    if line.contains("\"event\":\"lsp-status\"") {
+        b = parse_json_string(line, "bucket")
+        note = parse_json_string(line, "message")
+        if note != "" { s.status = "LSP [" + b + "]: " + util.clip_ascii(note, 44) }
+        return
+    }
+    if line.contains("\"ok\":true") && line.contains("\"buckets\"") {
+        s.status = "LSP multi · Rust/TS/Py/Go/… (lazy)"
+        return
+    }
+    if line.contains("\"ok\":true") && line.contains("\"items\"") {
+        // Resposta velha, pedida antes de fechar o menu: ignora.
+        if !s.waiting { return }
+        s.waiting = false
+        s.complete_all = parse_string_array(line, "items", "")
+        narrow(s, s.complete_prefix)
+        // Depois de `.` ou `::` sem membros, o menu diz isso em vez de sumir calado.
+        if s.complete_all.len() == 0 && s.complete_prefix == "" {
+            s.completions = [NO_MEMBERS]
+            s.completion_open = true
+        }
+        b = parse_json_string(line, "bucket")
+        if b != "" { s.active_bucket = b }
+        s.status = "LSP [" + s.active_bucket + "]: " + "${s.completions.len()}" + " suggestions"
+        if s.completions.len() == 0 { s.status = "LSP: no suggestions" }
+        return
+    }
+    if line.contains("\"ok\":true") && line.contains("\"text\"") {
+        s.hover_text = read_text(line)
+        b = parse_json_string(line, "bucket")
+        if b != "" { s.active_bucket = b }
+        s.hover_ready = true
+        return
+    }
+    if line.contains("\"ok\":true") && line.contains("\"target\"") {
+        mut slice = line
+        at = util.find_sub(line, "\"target\"")
+        if at >= 0 { slice = line.slice(at, line.byte_len()) }
+        uri = parse_json_string(slice, "uri")
+        s.def_path = uri_to_path(uri)
+        s.def_line = parse_json_int(slice, "line")
+        b = parse_json_string(line, "bucket")
+        if b != "" { s.active_bucket = b }
+        if s.def_path != "" {
+            s.status = "Def → " + util.file_name(s.def_path) + ":" + "${s.def_line + 1}"
+        }
+        return
+    }
+    if line.contains("\"ok\":true") && line.contains("\"bucket\"") {
+        b = parse_json_string(line, "bucket")
+        if b != "" {
+            s.active_bucket = b
+            s.status = "LSP [" + b + "] document synced"
+        }
+    }
+    if line.contains("\"ok\":false") {
+        err = parse_json_string(line, "error")
+        if err != "" { s.status = "LSP: " + util.clip_ascii(err, 50) }
+    }
+}
+
+func string read_text(line: string) {
+    at = util.find_sub(line, "\"text\":\"")
+    if at < 0 { return "" }
+    start = at + 8
+    mut j = start
+    n = line.byte_len()
+    while j < n && line.byte_at(j) != 34 {
+        j += line.byte_at(j) == 92 ? 2 : 1
+    }
+    return jsonline.unescape(line.slice(start, min(j, n)))
+}
+
+func string uri_to_path(uri: string) {
+    if !util.starts_with(uri, "file:///") { return "" }
+    rest = uri.slice(8, uri.byte_len())
+    mut out = ""
+    n = rest.byte_len()
+    for i in 0..n {
+        b = rest.byte_at(i)
+        if b == 47 { out = out + "\\" }
+        else { out = out + rest.slice(i, i + 1) }
+    }
+    return out
+}
+
+func string parse_json_string(blob: string, key: string) {
+    needle = "\"" + key + "\":\""
+    i = util.find_sub(blob, needle)
+    if i < 0 { return "" }
+    start = i + needle.byte_len()
+    mut out = ""
+    mut p = start
+    n = blob.byte_len()
+    while p < n {
+        b = blob.byte_at(p)
+        if b == 92 {
+            p += 2
+            continue
+        }
+        if b == 34 { break }
+        out = out + blob.slice(p, p + 1)
+        p += 1
+    }
+    return out
+}
+
+func int parse_json_int(blob: string, key: string) {
+    needle = "\"" + key + "\":"
+    i = util.find_sub(blob, needle)
+    if i < 0 { return 0 }
+    return read_number_prefix(blob.slice(i + needle.byte_len(), blob.byte_len()))
+}
+
+func int read_number_prefix(text: string) {
+    mut v = 0
+    mut found = false
+    n = text.byte_len()
+    for i in 0..n {
+        b = text.byte_at(i)
+        if b >= 48 && b <= 57 {
+            v = v * 10 + (b - 48)
+            found = true
+        } else if found { break }
+    }
+    return v
+}
+
+/// As strings de `"key":[...]`, só as que começam com `prefix`.
+func Vec<string> parse_string_array(blob: string, key: string, prefix: string) {
+    mut out: Vec<string> = []
+    at = util.find_sub(blob, "\"" + key + "\":[")
+    if at < 0 { return out }
+    wanted = prefix.to_lowercase()
+    mut i = at + key.byte_len() + 4
+    n = blob.byte_len()
+    while i < n && blob.byte_at(i) != 93 {
+        if blob.byte_at(i) == 34 {
+            mut j = i + 1
+            while j < n && blob.byte_at(j) != 34 {
+                j += blob.byte_at(j) == 92 ? 2 : 1
+            }
+            word = jsonline.unescape(blob.slice(i + 1, min(j, n)))
+            if word != "" && util.starts_with(word.to_lowercase(), wanted) { out.push(word) }
+            i = j
+        }
+        i += 1
+    }
+    return out
+}
+
+pub func void send_open(mut s: LspSession, path: string) {
+    if !s.ready || s.handle < 0 { return }
+    id = s.next_id
+    s.next_id += 1
+    _ = proc_write_line(s.handle, jsonline.cmd_open(id, path))
+}
+
+pub func void send_change(mut s: LspSession, path: string, text: string) {
+    if !s.ready || s.handle < 0 { return }
+    id = s.next_id
+    s.next_id += 1
+    _ = proc_write_line(s.handle, jsonline.cmd_change(id, path, text))
+}
+
+pub func void request_complete(mut s: LspSession, path: string, line: int, col: int) {
+    if !s.ready || s.handle < 0 { return }
+    id = s.next_id
+    s.next_id += 1
+    _ = proc_write_line(s.handle, jsonline.cmd_complete(id, path, line, col))
+    s.completion_open = false
+    s.completions = []
+    s.waiting = true
+}
+
+/// O nome, sem o tipo e a assinatura que vêm depois do `¦`.
+pub func string label_of(item: string) {
+    at = util.find_sub(item, "¦")
+    return at < 0 ? item : item.slice(0, at)
+}
+
+/// Filtra as sugestões já recebidas pelo que está digitado.
+pub func void narrow(mut s: LspSession, prefix: string) {
+    s.complete_prefix = prefix
+    wanted = prefix.to_lowercase()
+    mut first: Vec<string> = []
+    mut rest: Vec<string> = []
+    for word in s.complete_all {
+        low = label_of(word).to_lowercase()
+        if wanted == "" || util.starts_with(low, wanted) { first.push(word) }
+        else if low.contains(wanted) { rest.push(word) }
+    }
+    for word in rest { first.push(word) }
+    s.completions = first
+    s.complete_sel = 0
+    s.completion_open = first.len() > 0 && !(first.len() == 1 && label_of(first[0]) == prefix)
+}
+
+pub func void close_completion(mut s: LspSession) {
+    s.completion_open = false
+    s.waiting = false
+    s.pending = false
+    s.complete_all = []
+}
+
+/// Cada item vira `linha¦coluna¦gravidade¦mensagem`, com linha a partir de 1.
+func void read_diagnostics(mut s: LspSession, blob: string) {
+    s.diag_uri = parse_json_string(blob, "uri")
+    mut out: Vec<string> = []
+    mut at = util.find_sub(blob, "{\"line\":")
+    while at >= 0 && out.len() < 200 {
+        next = util.find_sub_from(blob, "{\"line\":", at + 8)
+        item = blob.slice(at, next < 0 ? blob.byte_len() : next)
+        mut text = ""
+        m = util.find_sub(item, "\"message\":\"")
+        if m >= 0 {
+            mut j = m + 11
+            while j < item.byte_len() && item.byte_at(j) != 34 { j += item.byte_at(j) == 92 ? 2 : 1 }
+            text = jsonline.unescape(item.slice(m + 11, min(j, item.byte_len())))
+        }
+        row = parse_json_int(item, "line")
+        at_col = parse_json_int(item, "col")
+        level = parse_json_int(item, "severity")
+        out.push("${row}¦${at_col}¦${level}¦" + text.replace("\n", " ").replace("¦", " "))
+        at = next
+    }
+    s.diags = out
+}
+
+pub func void close_document(mut s: LspSession, path: string) {
+    if !s.ready || s.handle < 0 { return }
+    id = s.next_id
+    s.next_id += 1
+    _ = proc_write_line(s.handle, jsonline.cmd_close(id, path))
+}
+
+pub func void request_hover(mut s: LspSession, path: string, line: int, col: int) {
+    if !s.ready || s.handle < 0 { return }
+    id = s.next_id
+    s.next_id += 1
+    _ = proc_write_line(s.handle, jsonline.cmd_hover(id, path, line, col))
+}
+
+pub func void request_definition(mut s: LspSession, path: string, line: int, col: int) {
+    if !s.ready || s.handle < 0 { return }
+    id = s.next_id
+    s.next_id += 1
+    s.def_path = ""
+    _ = proc_write_line(s.handle, jsonline.cmd_definition(id, path, line, col))
+}
+
+pub func void request_status(mut s: LspSession) {
+    if !s.ready || s.handle < 0 { return }
+    id = s.next_id
+    s.next_id += 1
+    _ = proc_write_line(s.handle, jsonline.cmd_status(id))
+}

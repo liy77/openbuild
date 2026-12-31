@@ -1,0 +1,54 @@
+// Preferências da interface, em ~/.openbuild-ui
+import { read, write, list, is_dir } from @fs
+import { env } from @std
+import util from "./util.mika"
+
+pub class Settings {
+    pt: bool
+    icons: string
+    left_w: int
+    right_w: int
+}
+
+func string home() {
+    h = env("USERPROFILE")
+    if h == "" { h = env("HOME") }
+    return h
+}
+
+pub func Settings load() {
+    mut s = Settings { pt: false, icons: "auto", left_w: 0, right_w: 0 }
+    path = home() + "\\.openbuild-ui"
+    mut raw = ""
+    for name in list(home()) {
+        if util.file_name(name) == ".openbuild-ui" { raw = read(path) }
+    }
+    for line in util.lines_of(raw) {
+        t = line.trim()
+        if t == "lang=pt" { s.pt = true }
+        if t == "icons=nerd" { s.icons = "nerd" }
+        if t == "icons=plain" { s.icons = "plain" }
+        if util.starts_with(t, "left=") { s.left_w = util.to_int(t.slice(5, t.byte_len())) }
+        if util.starts_with(t, "right=") { s.right_w = util.to_int(t.slice(6, t.byte_len())) }
+    }
+    return s
+}
+
+pub func void save(pt: bool, icons: string, left_w: int, right_w: int) {
+    _ = write(home() + "\\.openbuild-ui", "lang=" + (pt ? "pt" : "en") + "\nicons=" + icons + "\nleft=" + "${left_w}" + "\nright=" + "${right_w}" + "\n")
+}
+
+func bool has_nerd(dir: string) {
+    if !is_dir(dir) { return false }
+    for name in list(dir) {
+        if name.contains("Nerd") || name.contains("CascadiaCodeNF") || name.contains("CascadiaMonoNF") { return true }
+    }
+    return false
+}
+
+/// Os ícones precisam de uma Nerd Font; sem ela, saem como quadrados.
+pub func bool use_nerd(mode: string) {
+    if mode == "nerd" { return true }
+    if mode == "plain" { return false }
+    return has_nerd(env("LOCALAPPDATA") + "\\Microsoft\\Windows\\Fonts") || has_nerd(env("WINDIR") + "\\Fonts")
+}

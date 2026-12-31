@@ -1,0 +1,38 @@
+// Paleta OpenBuild — códigos RGB int (terminal nativo estático).
+pub class Palette {
+    bg: int
+    panel: int
+    border: int
+    text: int
+    muted: int
+    accent: int
+    mikasa: int
+    mocida: int
+    ok: int
+    warn: int
+    err: int
+    banner_fg: int
+    banner_bg: int
+
+    static Palette grok() {
+        return Palette {
+            bg: rgb(25, 28, 34),
+            panel: rgb(30, 33, 39),
+            border: rgb(55, 62, 78),
+            text: rgb(230, 236, 248),
+            muted: rgb(130, 145, 175),
+            accent: rgb(115, 212, 255),
+            mikasa: rgb(255, 120, 140),
+            mocida: rgb(180, 140, 255),
+            ok: rgb(95, 220, 155),
+            warn: rgb(255, 200, 90),
+            err: rgb(255, 105, 105),
+            banner_fg: rgb(235, 242, 255),
+            banner_bg: rgb(28, 42, 72),
+        }
+    }
+}
+
+func int rgb(r: int, g: int, b: int) {
+    return 16777216 + r * 65536 + g * 256 + b
+}

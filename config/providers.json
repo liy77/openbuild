@@ -1,0 +1,91 @@
+{
+  "credentialsFile": "%USERPROFILE%\\.openbuild\\credentials.json",
+  "defaultProvider": "grok_build",
+  "providers": [
+    {
+      "id": "grok_build",
+      "label": "Grok Build",
+      "auth": "oauth",
+      "whoami": ["npx", "--yes", "@grok/agent-sdk@0.8.8", "whoami"],
+      "login": ["npx", "--yes", "@grok/agent-sdk@0.8.8", "login"],
+      "models": [
+        "grok-4.7-high",
+        "grok-4.7-high-fast",
+        "composer-2.5",
+        "composer-2.5-fast",
+        "claude-sonnet-5-6-high",
+        "gpt-6.2-sol-high"
+      ],
+      "note": "Conta Grok Build (OAuth). Login abre o browser; o harness usa a mesma sessão do agent-sdk."
+    },
+    {
+      "id": "grok_api",
+      "suggestModel": "grok-3-mini",
+      "label": "xAI API",
+      "auth": "api_key",
+      "credentialHost": "xai",
+      "baseUrl": "https://api.x.ai/v1",
+      "models": ["grok-4-0709", "grok-3-mini", "grok-4-fast"]
+    },
+    {
+      "id": "opencode",
+      "label": "OpenCode",
+      "auth": "api_key",
+      "credentialHost": "opencode.ai",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
+      "opencodeSession": true,
+      "models": ["jev-1.16", "gpt-5.2", "claude-sonnet-4-5"]
+    },
+    {
+      "id": "openai",
+      "suggestModel": "gpt-4.1-mini",
+      "label": "OpenAI",
+      "auth": "api_key",
+      "credentialHost": "openai.com",
+      "baseUrl": "https://api.openai.com/v1",
+      "models": ["gpt-4.1", "gpt-4.1-mini", "o4-mini"]
+    },
+    {
+      "id": "anthropic",
+      "suggestModel": "claude-haiku-5-5",
+      "label": "Anthropic",
+      "auth": "api_key",
+      "credentialHost": "anthropic.com",
+      "baseUrl": "https://api.anthropic.com",
+      "wire": "anthropic_messages",
+      "models": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"]
+    },
+    {
+      "id": "openrouter",
+      "suggestModel": "openai/gpt-4.1-mini",
+      "label": "OpenRouter",
+      "auth": "api_key",
+      "credentialHost": "openrouter.ai",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "models": ["openai/gpt-4.1", "anthropic/claude-sonnet-4", "x-ai/grok-4"]
+    },
+    {
+      "id": "gemini",
+      "suggestModel": "gemini-2.5-flash",
+      "label": "Gemini",
+      "auth": "api_key",
+      "credentialHost": "generativelanguage.googleapis.com",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "models": ["gemini-2.5-pro", "gemini-2.5-flash"]
+    },
+    {
+      "id": "grok_daemon",
+      "label": "Grok agent-host (ACP)",
+      "auth": "daemon",
+      "models": ["grok-4.7-high-fast", "composer-2.5-fast"],
+      "note": "Pipe grok-agents + bridge ws://127.0.0.1:19765/acp · tools no desktop."
+    },
+    {
+      "id": "local_acp",
+      "label": "Grok agent-host (legado)",
+      "auth": "daemon",
+      "models": ["grok-4.7-high-fast"],
+      "note": "Alias → grok_daemon"
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+// Ícones por tipo de arquivo, com os glifos das Nerd Fonts (os do Neovim).
+import util from "./util.mika"
+import grok_theme from "./grok_theme.mika"
+
+pub class Icon {
+    glyph: string
+    color: int
+}
+
+func Icon make(nerd: bool, glyph: string, label: string, color: string) {
+    return Icon { glyph: nerd ? glyph + " " : label, color: grok_theme.from_hex(color) }
+}
+
+pub func Icon for_name(name: string, nerd: bool) {
+    base = util.file_name(name)
+    if util.starts_with(base, ".git") { return make(nerd, "", "gt", "#F1502F") }
+    if util.starts_with(base, "LICENSE") { return make(nerd, "", "li", "#D0BF41") }
+    if base == "Dockerfile" || util.starts_with(base, "docker-compose") { return make(nerd, "", "dk", "#458EE6") }
+    ext = util.extension(base).to_lowercase()
+    if ext == "mika" || ext == "crs" { return make(nerd, "", "mk", "#FF5A5F") }
+    if ext == "mui" { return make(nerd, "", "ui", "#B48CFF") }
+    if ext == "ast" { return make(nerd, "", "as", "#88C0D0") }
+    if ext == "rs" { return make(nerd, "", "rs", "#DEA584") }
+    if ext == "ts" { return make(nerd, "", "ts", "#3B8EEA") }
+    if ext == "tsx" || ext == "jsx" { return make(nerd, "", "rx", "#20C2D9") }
+    if ext == "js" || ext == "mjs" || ext == "cjs" { return make(nerd, "", "js", "#F1E05A") }
+    if ext == "json" || ext == "kson" { return make(nerd, "", "{}", "#CBCB41") }
+    if ext == "toml" || ext == "ini" || ext == "cfg" { return make(nerd, "", "tm", "#A8A8A8") }
+    if ext == "yaml" || ext == "yml" { return make(nerd, "", "ym", "#FC6D6D") }
+    if ext == "md" || ext == "mdx" { return make(nerd, "", "md", "#7FBBE3") }
+    if ext == "py" || ext == "pyi" { return make(nerd, "", "py", "#FFD43B") }
+    if ext == "go" { return make(nerd, "", "go", "#00ADD8") }
+    if ext == "c" || ext == "h" { return make(nerd, "", "c ", "#599EFF") }
+    if ext == "cpp" || ext == "hpp" || ext == "cc" { return make(nerd, "", "c+", "#F34B7D") }
+    if ext == "cs" { return make(nerd, "󰌛", "c#", "#68217A") }
+    if ext == "lua" { return make(nerd, "", "lu", "#51A0CF") }
+    if ext == "html" || ext == "htm" { return make(nerd, "", "<>", "#E44D26") }
+    if ext == "css" || ext == "scss" { return make(nerd, "", "cs", "#42A5F5") }
+    if ext == "ps1" || ext == "psm1" || ext == "sh" || ext == "bat" || ext == "cmd" { return make(nerd, "", "sh", "#89E051") }
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "webp" || ext == "ico" || ext == "svg" { return make(nerd, "", "im", "#A074C4") }
+    if ext == "zip" || ext == "gz" || ext == "7z" || ext == "rar" { return make(nerd, "", "zp", "#ECA517") }
+    if ext == "exe" || ext == "dll" || ext == "msi" { return make(nerd, "", "ex", "#4FA8E8") }
+    if ext == "ttf" || ext == "otf" || ext == "woff" || ext == "woff2" { return make(nerd, "", "ff", "#C0C0C0") }
+    if ext == "lock" { return make(nerd, "", "lk", "#8A8A8A") }
+    if ext == "txt" || ext == "log" { return make(nerd, "", "tx", "#B0B8C8") }
+    return make(nerd, "", "· ", "#8A93A8")
+}
+
+pub func Icon folder(open: bool, nerd: bool) {
+    return make(nerd, open ? "" : "", open ? "▾ " : "▸ ", "#6CB6FF")
+}
+
+pub func string branch(nerd: bool) {
+    return nerd ? " " : "⎇ "
+}
+
+pub func string agent(nerd: bool) {
+    return nerd ? "󰚩 " : "◆ "
+}

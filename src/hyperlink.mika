@@ -1,0 +1,31 @@
+// Hyperlinks OSC 8 (Windows Terminal, WezTerm, iTerm2, Kitty).
+import { Terminal } from @terminal
+import util from "./util.mika"
+
+const ESC: string = "\u001b"
+const ST: string = "\u001b\\"
+
+pub func string path_to_file_url(path: string) {
+    mut out = "file:///"
+    n = path.byte_len()
+    for i in 0..n {
+        b = path.byte_at(i)
+        if b == 92 { out = out + "/" }
+        else if b == 32 { out = out + "%20" }
+        else { out = out + path.slice(i, i + 1) }
+    }
+    return out
+}
+
+pub func string osc8(url: string, label: string) {
+    return ESC + "]8;;" + url + ST + label + ESC + "]8;;" + ST
+}
+
+pub func int paint_link(term: Terminal, url: string, label: string) {
+    _ = term.write(osc8(url, label))
+    return 0
+}
+
+pub func int paint_file_link(term: Terminal, path: string, label: string) {
+    return paint_link(term, path_to_file_url(path), label)
+}

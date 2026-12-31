@@ -1,0 +1,14 @@
+name = "openbuild"
+version = "0.1.0"
+edition = 2021
+
+$runtime
+    entry = "src/main.mika"
+    backend = "native"
+    services = true
+# $cargo
+#     libm = "0.2.16"
+# $rust_adapters
+#     helper = "./helper.rs"
+
+$dependencies

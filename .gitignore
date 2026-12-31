@@ -1,0 +1,26 @@
+# Dependencies and build output
+node_modules/
+dist/
+target/
+.mikasa/
+*.log
+
+# Local state and secrets
+.openbuild/
+.openbuild-ui
+.openbuild-clip
+.shots/
+.env
+.env.*
+credentials.json
+*.key
+*.pem
+
+# Copied or derived from a local Cursor / Grok Build install: not ours to publish
+assets/fonts/cursor-file-icons.otf
+config/themes/
+config/cursor-file-icons.json
+src/icons_cursor.mika
+tools/cursor-chunk-require.cjs
+tools/probe-main-modules.cjs
+tools/vscode-stub.cjs

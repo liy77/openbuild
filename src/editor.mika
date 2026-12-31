@@ -1,0 +1,618 @@
+import { read, write } from @fs
+import util from "./util.mika"
+import highlight from "./highlight.mika"
+import lsp_session from "./lsp_session.mika"
+
+pub class Snapshot {
+    text: string
+    row: int
+    col: int
+}
+
+pub class EditorBuffer {
+    undo: Vec<Snapshot>
+    redo: Vec<Snapshot>
+    last_edit: string
+    saved: string
+    path: string
+    lines: Vec<string>
+    cursor_row: int
+    cursor_col: int
+    sel_row: int
+    sel_col: int
+    scroll_row: int
+    scroll_col: int
+    modified: bool
+    crlf: bool
+    final_newline: bool
+    language: string
+    status: string
+}
+
+pub func EditorBuffer empty() {
+    none: Vec<string> = []
+    undo: Vec<Snapshot> = []
+    redo: Vec<Snapshot> = []
+    return EditorBuffer {
+        undo: undo,
+        redo: redo,
+        last_edit: "",
+        saved: "",
+        path: "",
+        lines: none,
+        cursor_row: 0,
+        cursor_col: 0,
+        sel_row: -1,
+        sel_col: 0,
+        scroll_row: 0,
+        scroll_col: 0,
+        modified: false,
+        crlf: false,
+        final_newline: false,
+        language: "plain",
+        status: "",
+    }
+}
+
+pub func bool load(mut ed: EditorBuffer, path: string, lsp_src: lsp_session.LspSession) {
+    if path == "" { return false }
+    blob = read(path)
+    ed.path = path
+    ed.crlf = blob.contains("\r\n")
+    ed.final_newline = util.ends_with(blob, "\n")
+    mut lines: Vec<string> = []
+    for line in util.lines_of(blob) {
+        if util.ends_with(line, "\r") { lines.push(line.slice(0, line.byte_len() - 1)) }
+        else { lines.push(line) }
+    }
+    if lines.len() == 0 { lines.push("") }
+    ed.lines = lines
+    ed.cursor_row = 0
+    ed.cursor_col = 0
+    ed.sel_row = -1
+    ed.scroll_row = 0
+    ed.scroll_col = 0
+    ed.modified = false
+    ed.undo = []
+    ed.redo = []
+    ed.last_edit = ""
+    ed.saved = full_text(ed)
+    ed.language = highlight.lang_from_path(path)
+    _ = lsp_src
+    ed.status = "${lines.len()}"
+    return true
+}
+
+pub func void close(mut ed: EditorBuffer) {
+    none: Vec<string> = []
+    ed.path = ""
+    ed.lines = none
+    ed.modified = false
+}
+
+pub func string full_text(ed: EditorBuffer) {
+    newline = ed.crlf ? "\r\n" : "\n"
+    mut out = ""
+    for i in 0..ed.lines.len() {
+        out = out + ed.lines[i]
+        if i + 1 < ed.lines.len() || ed.final_newline { out = out + newline }
+    }
+    return out
+}
+
+pub func bool save(mut ed: EditorBuffer, lsp_src: lsp_session.LspSession) {
+    if ed.path == "" { return false }
+    ok = write(ed.path, full_text(ed))
+    _ = lsp_src
+    if ok {
+        ed.modified = false
+        ed.saved = full_text(ed)
+    }
+    return ok
+}
+
+/// Rola o necessário para o cursor ficar visível.
+pub func void reveal(mut ed: EditorBuffer, rows: int, width: int) {
+    if ed.path == "" { return }
+    if ed.cursor_row < ed.scroll_row { ed.scroll_row = ed.cursor_row }
+    if ed.cursor_row >= ed.scroll_row + rows { ed.scroll_row = ed.cursor_row - rows + 1 }
+    col = util.width_of(ed.lines[ed.cursor_row].slice(0, ed.cursor_col))
+    if col < ed.scroll_col { ed.scroll_col = col }
+    if col >= ed.scroll_col + width { ed.scroll_col = col - width + 1 }
+}
+
+pub func void scroll(mut ed: EditorBuffer, delta: int) {
+    if ed.path == "" { return }
+    ed.scroll_row = util.bound(ed.scroll_row + delta, 0, ed.lines.len() - 1)
+}
+
+/// `col` é a coluna na tela, não o byte.
+pub func void jump_to(mut ed: EditorBuffer, row: int, col: int) {
+    if ed.path == "" { return }
+    ed.last_edit = ""
+    ed.cursor_row = util.bound(row, 0, ed.lines.len() - 1)
+    ed.cursor_col = util.byte_of_col(ed.lines[ed.cursor_row], util.bound(col, 0, 100000))
+}
+
+pub func void move_vertical(mut ed: EditorBuffer, delta: int) {
+    col = util.width_of(ed.lines[ed.cursor_row].slice(0, ed.cursor_col))
+    jump_to(ed, ed.cursor_row + delta, col)
+}
+
+pub func void move_horizontal(mut ed: EditorBuffer, delta: int) {
+    ed.last_edit = ""
+    line = ed.lines[ed.cursor_row]
+    if delta < 0 && ed.cursor_col > 0 { ed.cursor_col = util.prev_boundary(line, ed.cursor_col) }
+    if delta > 0 && ed.cursor_col < line.byte_len() { ed.cursor_col = util.next_boundary(line, ed.cursor_col) }
+}
+
+pub func void insert_text(mut ed: EditorBuffer, text: string) {
+    if ed.path == "" || text == "" { return }
+    // Uma palavra digitada volta de uma vez só.
+    remember(ed, text == " " ? "space" : "type")
+    line = ed.lines[ed.cursor_row]
+    ed.lines[ed.cursor_row] = line.slice(0, ed.cursor_col) + text + line.slice(ed.cursor_col, line.byte_len())
+    ed.cursor_col += text.byte_len()
+    ed.modified = true
+}
+
+func string closer_of(open: string) {
+    if open == "(" { return ")" }
+    if open == "[" { return "]" }
+    if open == "{" { return "}" }
+    if open == "\"" || open == "'" || open == "`" { return open }
+    return ""
+}
+
+func string char_at(line: string, at: int) {
+    if at < 0 || at >= line.byte_len() || line.byte_at(at) >= 128 { return "" }
+    return line.slice(at, at + 1)
+}
+
+/// Digita um caractere fechando os pares, como no VS Code.
+pub func void type_char(mut ed: EditorBuffer, ch: string) {
+    if ed.path == "" || ch == "" { return }
+    line = ed.lines[ed.cursor_row]
+    next = char_at(line, ed.cursor_col)
+    quote = ch == "\"" || ch == "'" || ch == "`"
+    // Digitar o fechamento que já está ali só passa por cima.
+    if next == ch && (quote || ch == ")" || ch == "]" || ch == "}") {
+        ed.cursor_col += 1
+        return
+    }
+    close = closer_of(ch)
+    before = char_at(line, ed.cursor_col - 1)
+    word_next = next != "" && util.is_word(next.byte_at(0))
+    // Apóstrofo no meio de palavra, ou aspas coladas em outras, não abre par.
+    stuck = quote && before != "" && (util.is_word(before.byte_at(0)) || before == ch)
+    insert_text(ed, ch)
+    if close == "" || word_next || stuck { return }
+    now = ed.lines[ed.cursor_row]
+    ed.lines[ed.cursor_row] = now.slice(0, ed.cursor_col) + close + now.slice(ed.cursor_col, now.byte_len())
+}
+
+/// Insere a sugestão aceita, que pode ter várias linhas.
+pub func void insert_block(mut ed: EditorBuffer, text: string) {
+    if ed.path == "" || text == "" { return }
+    remember(ed, "block")
+    line = ed.lines[ed.cursor_row]
+    head = line.slice(0, ed.cursor_col)
+    tail = line.slice(ed.cursor_col, line.byte_len())
+    parts = text.split("\n")
+    mut out: Vec<string> = []
+    for r in 0..ed.lines.len() {
+        if r != ed.cursor_row { out.push(ed.lines[r]); continue }
+        for i in 0..parts.len() {
+            mut piece: string = parts[i]
+            if i == 0 { piece = head + piece }
+            if i == parts.len() - 1 { piece = piece + tail }
+            out.push(piece)
+        }
+    }
+    last = ed.cursor_row + parts.len() - 1
+    ed.cursor_col = out[last].byte_len() - tail.byte_len()
+    ed.cursor_row = last
+    ed.lines = out
+    ed.modified = true
+}
+
+pub func void new_line(mut ed: EditorBuffer) {
+    if ed.path == "" { return }
+    remember(ed, "line")
+    line = ed.lines[ed.cursor_row]
+    mut indent = ""
+    mut i = 0
+    while i < ed.cursor_col && (line.byte_at(i) == 32 || line.byte_at(i) == 9) {
+        indent = indent + line.slice(i, i + 1)
+        i += 1
+    }
+    opened = char_at(line, ed.cursor_col - 1)
+    block = opened == "{" || opened == "[" || opened == "("
+    split_pair = block && char_at(line, ed.cursor_col) == closer_of(opened)
+    deeper = block ? indent + "    " : indent
+    mut out: Vec<string> = []
+    for r in 0..ed.lines.len() {
+        if r == ed.cursor_row {
+            out.push(line.slice(0, ed.cursor_col))
+            rest = line.slice(ed.cursor_col, line.byte_len())
+            if split_pair {
+                out.push(deeper)
+                out.push(indent + rest)
+            } else {
+                out.push(deeper + rest)
+            }
+        } else {
+            out.push(ed.lines[r])
+        }
+    }
+    ed.lines = out
+    ed.cursor_row += 1
+    ed.cursor_col = deeper.byte_len()
+    ed.modified = true
+}
+
+pub func void backspace(mut ed: EditorBuffer) {
+    if ed.path == "" { return }
+    line = ed.lines[ed.cursor_row]
+    if ed.cursor_col == 0 && ed.cursor_row == 0 { return }
+    remember(ed, "erase")
+    if ed.cursor_col > 0 {
+        at = util.prev_boundary(line, ed.cursor_col)
+        // Apagar o abre de um par vazio leva o fecha junto.
+        close = closer_of(char_at(line, at))
+        end = close != "" && char_at(line, ed.cursor_col) == close ? ed.cursor_col + 1 : ed.cursor_col
+        ed.lines[ed.cursor_row] = line.slice(0, at) + line.slice(end, line.byte_len())
+        ed.cursor_col = at
+        ed.modified = true
+        return
+    }
+    if ed.cursor_row == 0 { return }
+    prev = ed.lines[ed.cursor_row - 1]
+    mut out: Vec<string> = []
+    for r in 0..ed.lines.len() {
+        if r == ed.cursor_row - 1 { out.push(prev + line) }
+        else if r != ed.cursor_row { out.push(ed.lines[r]) }
+    }
+    ed.lines = out
+    ed.cursor_row -= 1
+    ed.cursor_col = prev.byte_len()
+    ed.modified = true
+}
+
+func Snapshot snapshot(ed: EditorBuffer) {
+    mut text = ""
+    for i in 0..ed.lines.len() {
+        if i > 0 { text = text + "\n" }
+        text = text + ed.lines[i]
+    }
+    return Snapshot { text: text, row: ed.cursor_row, col: ed.cursor_col }
+}
+
+func void remember(mut ed: EditorBuffer, kind: string) {
+    repeated = kind == ed.last_edit && (kind == "type" || kind == "erase")
+    ed.last_edit = kind
+    ed.redo = []
+    if repeated { return }
+    mut kept: Vec<Snapshot> = []
+    first = ed.undo.len() > 80 ? ed.undo.len() - 80 : 0
+    for i in first..ed.undo.len() { kept.push(ed.undo[i]) }
+    kept.push(snapshot(ed))
+    ed.undo = kept
+}
+
+func void restore(mut ed: EditorBuffer, snap: Snapshot) {
+    mut lines: Vec<string> = []
+    mut start = 0
+    for i in 0..snap.text.byte_len() {
+        if snap.text.byte_at(i) == 10 {
+            lines.push(snap.text.slice(start, i))
+            start = i + 1
+        }
+    }
+    lines.push(snap.text.slice(start, snap.text.byte_len()))
+    ed.lines = lines
+    ed.sel_row = -1
+    ed.cursor_row = snap.row
+    ed.cursor_col = snap.col
+    ed.last_edit = ""
+    ed.modified = full_text(ed) != ed.saved
+}
+
+/// `back` desfaz; o contrário refaz.
+pub func void history(mut ed: EditorBuffer, back: bool) {
+    if ed.path == "" { return }
+    from = back ? ed.undo : ed.redo
+    if from.len() == 0 { return }
+    now = snapshot(ed)
+    mut rest: Vec<Snapshot> = []
+    for i in 0..from.len() - 1 { rest.push(from[i]) }
+    target = from[from.len() - 1]
+    if back {
+        ed.undo = rest
+        ed.redo.push(now)
+    } else {
+        ed.redo = rest
+        ed.undo.push(now)
+    }
+    restore(ed, target)
+}
+
+pub func void delete_forward(mut ed: EditorBuffer) {
+    if ed.path == "" { return }
+    line = ed.lines[ed.cursor_row]
+    if ed.cursor_col >= line.byte_len() {
+        if ed.cursor_row + 1 >= ed.lines.len() { return }
+        ed.cursor_row += 1
+        ed.cursor_col = 0
+    } else {
+        ed.cursor_col = util.next_boundary(line, ed.cursor_col)
+    }
+    backspace(ed)
+}
+
+/// Home vai ao começo do texto; de novo, à coluna zero.
+pub func void home(mut ed: EditorBuffer) {
+    if ed.path == "" { return }
+    ed.last_edit = ""
+    line = ed.lines[ed.cursor_row]
+    mut indent = 0
+    while indent < line.byte_len() && (line.byte_at(indent) == 32 || line.byte_at(indent) == 9) { indent += 1 }
+    ed.cursor_col = ed.cursor_col == indent ? 0 : indent
+}
+
+pub func void line_end(mut ed: EditorBuffer) {
+    if ed.path == "" { return }
+    ed.last_edit = ""
+    ed.cursor_col = ed.lines[ed.cursor_row].byte_len()
+}
+
+func string comment_mark(language: string) {
+    if language == "py" || language == "toml" || language == "yaml" || language == "ps1" || language == "sh" { return "#" }
+    if language == "lua" { return "--" }
+    return "//"
+}
+
+pub func void toggle_comment(mut ed: EditorBuffer) {
+    if ed.path == "" { return }
+    remember(ed, "comment")
+    line = ed.lines[ed.cursor_row]
+    mark = comment_mark(ed.language)
+    mut indent = 0
+    while indent < line.byte_len() && line.byte_at(indent) == 32 { indent += 1 }
+    rest = line.slice(indent, line.byte_len())
+    if util.starts_with(rest, mark) {
+        mut cut = mark.byte_len()
+        if cut < rest.byte_len() && rest.byte_at(cut) == 32 { cut += 1 }
+        ed.lines[ed.cursor_row] = line.slice(0, indent) + rest.slice(cut, rest.byte_len())
+    } else {
+        ed.lines[ed.cursor_row] = line.slice(0, indent) + mark + " " + rest
+    }
+    ed.cursor_col = min(ed.cursor_col, ed.lines[ed.cursor_row].byte_len())
+    ed.modified = true
+}
+
+pub func void outdent(mut ed: EditorBuffer) {
+    if ed.path == "" { return }
+    line = ed.lines[ed.cursor_row]
+    mut n = 0
+    while n < 4 && n < line.byte_len() && line.byte_at(n) == 32 { n += 1 }
+    if n == 0 { return }
+    remember(ed, "outdent")
+    ed.lines[ed.cursor_row] = line.slice(n, line.byte_len())
+    ed.cursor_col = max(ed.cursor_col - n, 0)
+    ed.modified = true
+}
+
+pub func void move_line(mut ed: EditorBuffer, delta: int) {
+    to = ed.cursor_row + delta
+    if ed.path == "" || to < 0 || to >= ed.lines.len() { return }
+    remember(ed, "move")
+    line = ed.lines[ed.cursor_row]
+    ed.lines[ed.cursor_row] = ed.lines[to]
+    ed.lines[to] = line
+    ed.cursor_row = to
+    ed.modified = true
+}
+
+/// Põe `text` como linha nova antes da posição `at`.
+func void splice(mut ed: EditorBuffer, at: int, text: string) {
+    mut out: Vec<string> = []
+    for r in 0..ed.lines.len() {
+        if r == at { out.push(text) }
+        out.push(ed.lines[r])
+    }
+    if at >= ed.lines.len() { out.push(text) }
+    ed.lines = out
+    ed.modified = true
+}
+
+pub func void duplicate_line(mut ed: EditorBuffer, down: bool) {
+    if ed.path == "" { return }
+    remember(ed, "duplicate")
+    splice(ed, ed.cursor_row, ed.lines[ed.cursor_row])
+    if down { ed.cursor_row += 1 }
+}
+
+pub func void delete_line(mut ed: EditorBuffer) {
+    if ed.path == "" { return }
+    remember(ed, "delete-line")
+    mut out: Vec<string> = []
+    for r in 0..ed.lines.len() {
+        if r != ed.cursor_row { out.push(ed.lines[r]) }
+    }
+    if out.len() == 0 { out.push("") }
+    ed.lines = out
+    ed.cursor_row = min(ed.cursor_row, out.len() - 1)
+    ed.cursor_col = min(ed.cursor_col, out[ed.cursor_row].byte_len())
+    ed.cursor_col = util.byte_of_col(out[ed.cursor_row], util.width_of(out[ed.cursor_row].slice(0, ed.cursor_col)))
+    ed.modified = true
+}
+
+pub func void insert_line(mut ed: EditorBuffer, at: int, text: string) {
+    if ed.path == "" { return }
+    remember(ed, "insert-line")
+    splice(ed, at, text)
+    ed.cursor_row = min(at, ed.lines.len() - 1)
+    ed.cursor_col = ed.lines[ed.cursor_row].byte_len()
+}
+
+/// Próxima ocorrência depois do cursor, sem diferenciar maiúsculas.
+pub func bool find_next(mut ed: EditorBuffer, query: string) {
+    if ed.path == "" || query == "" { return false }
+    q = query.to_lowercase()
+    n = ed.lines.len()
+    for step in 0..n + 1 {
+        row = (ed.cursor_row + step) % n
+        from = step == 0 ? min(ed.cursor_col + 1, ed.lines[row].byte_len()) : 0
+        at = util.find_sub_from(ed.lines[row].to_lowercase(), q, from)
+        if at >= 0 {
+            ed.cursor_row = row
+            ed.cursor_col = at
+            ed.last_edit = ""
+            return true
+        }
+    }
+    return false
+}
+
+// ── Seleção: da âncora (sel_row, sel_col) até o cursor. sel_row -1 = nada. ──
+
+pub class Range {
+    r1: int
+    c1: int
+    r2: int
+    c2: int
+}
+
+pub func bool has_selection(ed: EditorBuffer) {
+    return ed.path != "" && ed.sel_row >= 0 && (ed.sel_row != ed.cursor_row || ed.sel_col != ed.cursor_col)
+}
+
+pub func Range selection(ed: EditorBuffer) {
+    forward = ed.sel_row < ed.cursor_row || (ed.sel_row == ed.cursor_row && ed.sel_col <= ed.cursor_col)
+    if forward { return Range { r1: ed.sel_row, c1: ed.sel_col, r2: ed.cursor_row, c2: ed.cursor_col } }
+    return Range { r1: ed.cursor_row, c1: ed.cursor_col, r2: ed.sel_row, c2: ed.sel_col }
+}
+
+pub func void start_selection(mut ed: EditorBuffer) {
+    if ed.sel_row >= 0 { return }
+    ed.sel_row = ed.cursor_row
+    ed.sel_col = ed.cursor_col
+}
+
+pub func void clear_selection(mut ed: EditorBuffer) {
+    ed.sel_row = -1
+}
+
+pub func void select_all(mut ed: EditorBuffer) {
+    if ed.path == "" { return }
+    ed.sel_row = 0
+    ed.sel_col = 0
+    ed.cursor_row = ed.lines.len() - 1
+    ed.cursor_col = ed.lines[ed.cursor_row].byte_len()
+}
+
+/// A palavra em volta do cursor (clique duplo).
+pub func void select_word(mut ed: EditorBuffer) {
+    if ed.path == "" { return }
+    line = ed.lines[ed.cursor_row]
+    mut a = ed.cursor_col
+    mut b = ed.cursor_col
+    while a > 0 && util.is_word(line.byte_at(a - 1)) { a -= 1 }
+    while b < line.byte_len() && util.is_word(line.byte_at(b)) { b += 1 }
+    if a == b { return }
+    ed.sel_row = ed.cursor_row
+    ed.sel_col = a
+    ed.cursor_col = b
+}
+
+pub func string selected_text(ed: EditorBuffer) {
+    if !has_selection(ed) { return "" }
+    s = selection(ed)
+    if s.r1 == s.r2 { return ed.lines[s.r1].slice(s.c1, s.c2) }
+    mut out = ed.lines[s.r1].slice(s.c1, ed.lines[s.r1].byte_len())
+    for r in s.r1 + 1..s.r2 { out = out + "\n" + ed.lines[r] }
+    return out + "\n" + ed.lines[s.r2].slice(0, s.c2)
+}
+
+pub func void delete_selection(mut ed: EditorBuffer) {
+    if !has_selection(ed) { ed.sel_row = -1; return }
+    s = selection(ed)
+    remember(ed, "cut")
+    joined = ed.lines[s.r1].slice(0, s.c1) + ed.lines[s.r2].slice(s.c2, ed.lines[s.r2].byte_len())
+    mut out: Vec<string> = []
+    for r in 0..ed.lines.len() {
+        if r == s.r1 { out.push(joined) }
+        else if r < s.r1 || r > s.r2 { out.push(ed.lines[r]) }
+    }
+    ed.lines = out
+    ed.cursor_row = s.r1
+    ed.cursor_col = s.c1
+    ed.sel_row = -1
+    ed.modified = true
+}
+
+/// Envolve a seleção com o par digitado: `(`, `[`, `{` ou aspas.
+pub func bool surround(mut ed: EditorBuffer, open: string) {
+    close = closer_of(open)
+    if close == "" || !has_selection(ed) { return false }
+    s = selection(ed)
+    remember(ed, "surround")
+    mut lines: Vec<string> = []
+    for r in 0..ed.lines.len() {
+        mut line: string = ed.lines[r]
+        if r == s.r2 { line = line.slice(0, s.c2) + close + line.slice(s.c2, line.byte_len()) }
+        if r == s.r1 { line = line.slice(0, s.c1) + open + line.slice(s.c1, line.byte_len()) }
+        lines.push(line)
+    }
+    ed.lines = lines
+    ed.sel_row = s.r1
+    ed.sel_col = s.c1 + 1
+    ed.cursor_row = s.r2
+    ed.cursor_col = s.r1 == s.r2 ? s.c2 + 1 : s.c2
+    ed.modified = true
+    return true
+}
+
+/// Tab e Shift+Tab sobre várias linhas.
+pub func void shift_selection(mut ed: EditorBuffer, out_dent: bool) {
+    if !has_selection(ed) { return }
+    s = selection(ed)
+    last = s.c2 == 0 && s.r2 > s.r1 ? s.r2 - 1 : s.r2
+    remember(ed, "indent")
+    mut lines: Vec<string> = []
+    for r in 0..ed.lines.len() {
+        mut line: string = ed.lines[r]
+        if r >= s.r1 && r <= last {
+            if out_dent {
+                mut n = 0
+                while n < 4 && n < line.byte_len() && line.byte_at(n) == 32 { n += 1 }
+                line = line.slice(n, line.byte_len())
+            } else {
+                line = "    " + line
+            }
+        }
+        lines.push(line)
+    }
+    ed.lines = lines
+    ed.sel_row = s.r1
+    ed.sel_col = 0
+    ed.cursor_row = last
+    ed.cursor_col = lines[last].byte_len()
+    ed.modified = true
+}
+
+/// Início da palavra anterior ou fim da próxima (Ctrl+setas).
+pub func void move_word(mut ed: EditorBuffer, delta: int) {
+    line = ed.lines[ed.cursor_row]
+    ed.last_edit = ""
+    mut at = ed.cursor_col
+    if delta < 0 {
+        while at > 0 && !util.is_word(line.byte_at(at - 1)) { at -= 1 }
+        while at > 0 && util.is_word(line.byte_at(at - 1)) { at -= 1 }
+    } else {
+        while at < line.byte_len() && !util.is_word(line.byte_at(at)) { at += 1 }
+        while at < line.byte_len() && util.is_word(line.byte_at(at)) { at += 1 }
+    }
+    ed.cursor_col = at
+}

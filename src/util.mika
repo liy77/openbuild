@@ -1,0 +1,263 @@
+import { min, max } from @cmp
+import { env } from @std
+
+/// Raiz do pacote OpenBuild (launcher define OPENBUILD_ROOT; fallback CD).
+pub func string openbuild_root() {
+    r = env("OPENBUILD_ROOT")
+    if r != "" { return r }
+    return env("CD")
+}
+
+pub func int bound(value: int, lo: int, hi: int) {
+    return min(max(value, lo), hi)
+}
+
+pub func Vec<string> tail_vec(values: Vec<string>, drop: int) {
+    if drop <= 0 { return values }
+    mut out: Vec<string> = []
+    for i in drop..values.len() {
+        out.push(values[i])
+    }
+    return out
+}
+
+pub func int index_of(values: Vec<string>, wanted: string) {
+    for i in 0..values.len() {
+        if values[i] == wanted { return i }
+    }
+    return -1
+}
+
+pub func string file_name(path: string) {
+    mut i = path.byte_len() - 1
+    while i >= 0 {
+        b = path.byte_at(i)
+        if b == 92 || b == 47 { return path.slice(i + 1, path.byte_len()) }
+        i -= 1
+    }
+    return path
+}
+
+pub func int find_sub(text: string, needle: string) {
+    return find_sub_from(text, needle, 0)
+}
+
+pub func int find_sub_from(text: string, needle: string, from: int) {
+    hn = text.byte_len()
+    nn = needle.byte_len()
+    mut at = from
+    if at < 0 { at = 0 }
+    if nn == 0 || at >= hn { return -1 }
+    limit = hn - nn
+    for i in at..limit + 1 {
+        if text.slice(i, i + nn) == needle { return i }
+    }
+    return -1
+}
+
+pub func bool starts_with(hay: string, prefix: string) {
+    hn = hay.byte_len()
+    pn = prefix.byte_len()
+    if pn > hn { return false }
+    for i in 0..pn {
+        if hay.byte_at(i) != prefix.byte_at(i) { return false }
+    }
+    return true
+}
+
+pub func bool ends_with(hay: string, needle: string) {
+    hn = hay.byte_len()
+    nn = needle.byte_len()
+    if nn > hn { return false }
+    start = hn - nn
+    for i in 0..nn {
+        if hay.byte_at(start + i) != needle.byte_at(i) { return false }
+    }
+    return true
+}
+
+pub func string extension(name: string) {
+    mut i = name.byte_len() - 1
+    while i >= 0 && name.byte_at(i) != 46 { i -= 1 }
+    if i < 0 { return "" }
+    return name.slice(i + 1, name.byte_len())
+}
+
+/// Um byte que começa um caractere UTF-8 (não é continuação).
+pub func bool is_boundary(b: int) {
+    return b < 128 || b >= 192
+}
+
+/// Colunas que o texto ocupa (um caractere, uma coluna).
+pub func int width_of(text: string) {
+    mut n = 0
+    for i in 0..text.byte_len() {
+        if is_boundary(text.byte_at(i)) { n += 1 }
+    }
+    return n
+}
+
+/// Byte onde começa a coluna `col`; o fim do texto se ela passar dele.
+pub func int byte_of_col(text: string, col: int) {
+    mut seen = 0
+    for i in 0..text.byte_len() {
+        if is_boundary(text.byte_at(i)) {
+            if seen == col { return i }
+            seen += 1
+        }
+    }
+    return text.byte_len()
+}
+
+pub func int prev_boundary(text: string, at: int) {
+    mut i = at - 1
+    while i > 0 && !is_boundary(text.byte_at(i)) { i -= 1 }
+    return max(i, 0)
+}
+
+pub func int next_boundary(text: string, at: int) {
+    n = text.byte_len()
+    mut i = at + 1
+    while i < n && !is_boundary(text.byte_at(i)) { i += 1 }
+    return min(i, n)
+}
+
+/// Corta por colunas, sem partir um caractere.
+pub func string clip_ascii(text: string, width: int) {
+    if width <= 0 { return "" }
+    if text.byte_len() <= width || width_of(text) <= width { return text }
+    if width <= 1 { return "…" }
+    return text.slice(0, byte_of_col(text, width - 1)) + "…"
+}
+
+pub func string pad_right(text: string, width: int) {
+    mut out = clip_ascii(text, width)
+    mut n = width_of(out)
+    while n < width {
+        out = out + " "
+        n += 1
+    }
+    return out
+}
+
+pub func Vec<string> split_comma(text: string) {
+    mut out: Vec<string> = []
+    mut start = 0
+    n = text.byte_len()
+    for i in 0..n {
+        if text.byte_at(i) == 44 {
+            out.push(text.slice(start, i))
+            start = i + 1
+        }
+    }
+    if start <= n { out.push(text.slice(start, n)) }
+    return out
+}
+
+pub func Vec<string> lines_of(blob: string) {
+    mut out: Vec<string> = []
+    mut start = 0
+    n = blob.byte_len()
+    for i in 0..n {
+        if blob.byte_at(i) == 10 {
+            out.push(blob.slice(start, i))
+            start = i + 1
+        }
+    }
+    if start < n { out.push(blob.slice(start, n)) }
+    if n == 0 { out.push("") }
+    return out
+}
+
+pub func int hex_digit(b: int) {
+    if b >= 48 && b <= 57 { return b - 48 }
+    if b >= 97 && b <= 102 { return b - 97 + 10 }
+    if b >= 65 && b <= 70 { return b - 65 + 10 }
+    return 0
+}
+
+pub func int hex_byte(text: string, offset: int) {
+    return hex_digit(text.byte_at(offset)) * 16 + hex_digit(text.byte_at(offset + 1))
+}
+
+pub func bool is_digits(text: string) {
+    if text.byte_len() == 0 { return false }
+    for i in 0..text.byte_len() {
+        b = text.byte_at(i)
+        if b < 48 || b > 57 { return false }
+    }
+    return true
+}
+
+pub func int to_int(text: string) {
+    mut v = 0
+    for i in 0..text.byte_len() {
+        b = text.byte_at(i)
+        if b < 48 || b > 57 { return v }
+        v = v * 10 + (b - 48)
+    }
+    return v
+}
+
+pub func bool is_word(b: int) {
+    return (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
+}
+
+pub func string replace_token(text: string, token: string, value: string) {
+    if !text.contains(token) { return text }
+    mut out = ""
+    mut i = 0
+    tl = token.byte_len()
+    n = text.byte_len()
+    while i < n {
+        if i + tl <= n && text.slice(i, i + tl) == token {
+            out = out + value
+            i += tl
+        } else {
+            out = out + text.slice(i, i + 1)
+            i += 1
+        }
+    }
+    return out
+}
+/// Quebra em linhas de até `width` colunas, de preferência entre palavras.
+pub func void wrap(mut out: Vec<string>, text: string, width: int) {
+    mut start = 0
+    n = text.byte_len()
+    for i in 0..n + 1 {
+        if i < n && text.byte_at(i) != 10 { continue }
+        mut rest = text.slice(start, i).replace("\r", "").replace("\t", "    ")
+        start = i + 1
+        while width_of(rest) > width {
+            mut at = byte_of_col(rest, width)
+            mut space = at
+            while space > at / 2 && rest.byte_at(space) != 32 { space -= 1 }
+            if rest.byte_at(space) == 32 { at = space }
+            out.push(rest.slice(0, at))
+            rest = rest.slice(at, rest.byte_len()).trim()
+        }
+        out.push(rest)
+    }
+}
+
+/// Uma linha de painel em tipo, id e rótulo.
+pub func Vec<string> split_tabs(row: string) {
+    a = find_sub(row, "¦")
+    if a < 0 { return ["d", "", row] }
+    b = find_sub_from(row, "¦", a + 2)
+    if b < 0 { return ["d", "", row] }
+    return [row.slice(0, a), row.slice(a + 2, b), row.slice(b + 2, row.byte_len())]
+}
+
+pub func Vec<string> split_lines(text: string) {
+    mut out: Vec<string> = []
+    mut start = 0
+    for i in 0..text.byte_len() {
+        if text.byte_at(i) == 10 {
+            out.push(text.slice(start, i))
+            start = i + 1
+        }
+    }
+    if start < text.byte_len() { out.push(text.slice(start, text.byte_len())) }
+    return out
+}

@@ -1,0 +1,6 @@
+// Placeholder LSP parse (diagnósticos desativados no binário nativo estático).
+import util from "./util.mika"
+
+pub func int diag_count() { return 0 }
+
+pub func string diag_hint() { return "" }

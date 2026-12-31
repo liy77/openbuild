@@ -1,0 +1,342 @@
+import { env } from @std
+import { list, is_dir, read } from @fs
+import icons from "./icons.mika"
+import shell from "./shell.mika"
+import util from "./util.mika"
+import { AppState, VIEW_WORKSPACE, VIEW_CONNECTIONS, PANE_EDITOR } from "./state.mika"
+import lsp_session from "./lsp_session.mika"
+import chat_session from "./chat_session.mika"
+import chat from "./chat.mika"
+import i18n from "./i18n.mika"
+import editor_mod from "./editor.mika"
+
+func bool skip_dir(name: string) {
+    return name == ".git"
+        || name == "node_modules"
+        || name == "dist"
+        || name == "target"
+        || name == ".mocida"
+        || name == "__pycache__"
+}
+
+/// Pastas primeiro, depois arquivos; as pastas abertas mostram o conteúdo.
+func void walk(mut st: AppState, dir: string, depth: int) {
+    mut dirs: Vec<string> = []
+    mut plain: Vec<string> = []
+    for name in list(dir) {
+        if name == "" || skip_dir(name) { continue }
+        if is_dir(dir + "\\" + name) { dirs.push(name) }
+        else { plain.push(name) }
+    }
+    mut indent = ""
+    for _i in 0..depth { indent = indent + "  " }
+    for name in dirs {
+        if st.files.len() >= 600 { return }
+        path = dir + "\\" + name
+        open = util.index_of(st.expanded, path) >= 0
+        st.files.push(name)
+        st.file_indent.push(indent)
+        st.file_paths.push("")
+        st.file_dirs.push(path)
+        if open && depth < 8 { walk(st, path, depth + 1) }
+    }
+    for name in plain {
+        if st.files.len() >= 600 { return }
+        st.files.push(name)
+        st.file_indent.push(indent)
+        st.file_paths.push(dir + "\\" + name)
+        st.file_dirs.push("")
+    }
+}
+
+func void placeholder(mut st: AppState, text: string) {
+    st.files.push(text)
+    st.file_indent.push("")
+    st.file_paths.push("")
+    st.file_dirs.push("")
+}
+
+pub func void refresh_files(mut st: AppState) {
+    st.files = []
+    st.file_indent = []
+    st.file_paths = []
+    st.file_dirs = []
+    root = st.workspace
+    if root == "" || !is_dir(root) {
+        placeholder(st, i18n.t(st.pt, "(no workspace)", "(sem workspace)"))
+        return
+    }
+    walk(st, root, 0)
+    if st.files.len() == 0 { placeholder(st, i18n.t(st.pt, "(empty folder)", "(pasta vazia)")) }
+    if st.file_sel >= st.files.len() { st.file_sel = 0 }
+}
+
+pub func void toggle_dir(mut st: AppState, path: string) {
+    at = util.index_of(st.expanded, path)
+    if at < 0 {
+        st.expanded.push(path)
+    } else {
+        mut out: Vec<string> = []
+        for p in st.expanded {
+            if p != path { out.push(p) }
+        }
+        st.expanded = out
+    }
+    refresh_files(st)
+}
+
+/// Todos os arquivos do workspace, relativos, para a paleta.
+pub func void collect_files(mut out: Vec<string>, root: string, prefix: string, depth: int) {
+    for name in list(root + "\\" + prefix) {
+        if name == "" || skip_dir(name) { continue }
+        if out.len() >= 700 { return }
+        rel = prefix == "" ? name : prefix + "\\" + name
+        if is_dir(root + "\\" + rel) {
+            if depth < 5 && !util.starts_with(name, ".") { collect_files(out, root, rel, depth + 1) }
+        } else {
+            out.push(rel)
+        }
+    }
+}
+
+pub func void refresh_git(mut st: AppState) {
+    cwd = st.workspace
+    st.git_paths = []
+    st.git_codes = []
+    st.git_branch = ""
+    st.git_status = [i18n.t(st.pt, "Not a Git repository", "Não é um repositório Git")]
+    if cwd == "" { return }
+    st.git_branch = shell.trim(shell.capture("git", ["-C", cwd, "branch", "--show-current"], 4000))
+    if st.git_branch == "" { return }
+    // Os caminhos saem relativos à raiz do repositório.
+    prefix = shell.trim(shell.capture("git", ["-C", cwd, "rev-parse", "--show-prefix"], 4000))
+    stat = shell.capture("git", ["-C", cwd, "-c", "core.quotepath=false", "status", "--porcelain", "--", "."], 5000)
+    mut list_: Vec<string> = []
+    for line in util.lines_of(stat) {
+        if line.byte_len() < 4 || list_.len() >= 200 { continue }
+        mut rel = line.slice(3, line.byte_len()).trim()
+        arrow = util.find_sub(rel, " -> ")
+        if arrow >= 0 { rel = rel.slice(arrow + 4, rel.byte_len()) }
+        if util.starts_with(rel, prefix) { rel = rel.slice(prefix.byte_len(), rel.byte_len()) }
+        code = line.slice(0, 2).trim()
+        st.git_paths.push(cwd + "\\" + rel.replace("/", "\\"))
+        st.git_codes.push(code == "??" ? "U" : code.slice(0, 1))
+        list_.push(line.slice(0, 3) + rel)
+    }
+    if list_.len() == 0 { list_.push(i18n.t(st.pt, "Working tree clean", "Nada para commitar")) }
+    st.git_status = list_
+}
+
+pub func void refresh_search(mut st: AppState) {
+    mut hits: Vec<string> = []
+    q = st.search.text.trim()
+    if q.byte_len() < 2 || st.workspace == "" {
+        st.search_hits = [i18n.t(st.pt, "Type and press Enter", "Digite a busca e tecle Enter")]
+        return
+    }
+    mut raw = shell.capture("rg", ["--line-number", "--no-heading", "--max-count", "20", "--smart-case", q, st.workspace], 8000)
+    if raw == "" {
+        raw = shell.capture("git", ["-C", st.workspace, "grep", "-n", "-I", "-i", "--", q], 8000)
+    }
+    prefix = st.workspace + "\\"
+    for line in util.lines_of(raw) {
+        if line == "" { continue }
+        if util.starts_with(line, prefix) { hits.push(line.slice(prefix.byte_len(), line.byte_len())) }
+        else { hits.push(line) }
+        if hits.len() >= 100 { break }
+    }
+    if hits.len() == 0 { hits.push(i18n.t(st.pt, "No results", "Nenhum resultado")) }
+    st.search_hits = hits
+    st.search_sel = 0
+}
+
+/// Diff de um arquivo do `git status` contra o HEAD.
+pub func void show_diff(mut st: AppState, entry: string) {
+    if entry.byte_len() < 4 { return }
+    rel = entry.slice(3, entry.byte_len()).trim()
+    mut raw = shell.capture("git", ["-C", st.workspace, "diff", "HEAD", "--", rel], 6000)
+    if raw == "" { raw = i18n.t(st.pt, "(no diff: new or unchanged file)", "(sem diff: arquivo novo ou sem mudança)") }
+    mut lines: Vec<string> = []
+    lines.push(i18n.t(st.pt, "← back   ", "← voltar   ") + rel)
+    for line in util.lines_of(raw) { lines.push(line) }
+    st.diff = lines
+    st.diff_scroll = 0
+}
+
+pub func void refresh_connections(mut st: AppState) {
+    wsl = shell.first_line(shell.capture("wsl", ["-l", "-v"], 4000))
+    if wsl == "" { st.wsl_line = i18n.t(st.pt, "WSL · unavailable", "WSL · indisponível") }
+    else { st.wsl_line = "WSL · " + util.clip_ascii(wsl, 50) }
+    dock = shell.first_line(shell.capture("docker", ["ps", "--format", "{{.Names}}"], 4000))
+    if dock == "" { st.docker_line = i18n.t(st.pt, "Docker · no containers", "Docker · nenhum container") }
+    else { st.docker_line = "Docker · " + util.clip_ascii(dock, 42) }
+    st.discord_line = i18n.t(st.pt, "Discord · use the discord-presence-mikasa extension", "Discord · use a extensão discord-presence-mikasa")
+}
+
+pub func void load_automation_labels(mut st: AppState) {
+    mut labels: Vec<string> = []
+    cfg = read("config/openbuild.json")
+    if cfg == "" {
+        labels.push("Sync Mocida (config ausente)")
+        labels.push("mikasa check")
+        st.automations = labels
+        return
+    }
+    // extração leve sem JSON completo
+    for line in util.lines_of(cfg) {
+        trimmed = line.trim()
+        if !trimmed.contains("\"label\"") { continue }
+        q1 = util.find_sub(trimmed, "\"")
+        if q1 < 0 { continue }
+        rest = trimmed.slice(q1 + 1, trimmed.byte_len())
+        q2 = util.find_sub(rest, "\"")
+        if q2 <= 0 { continue }
+        label = rest.slice(0, q2)
+        if label != "label" && label != "enabled" {
+            labels.push(label)
+        }
+    }
+    if labels.len() == 0 {
+        labels.push("Sync Mocida (WSL)")
+        labels.push("Mikasa check workspace")
+        labels.push("Status Grok agent host")
+    }
+    st.automations = labels
+    if st.auto_sel >= st.automations.len() { st.auto_sel = 0 }
+}
+
+pub func void refresh_all(mut st: AppState) {
+    refresh_files(st)
+    refresh_git(st)
+    if st.view == VIEW_CONNECTIONS { refresh_connections(st) }
+    st.dirty_refresh = false
+}
+
+pub func string run_automation(index: int, pt: bool) {
+    if index == 0 {
+        out = shell.capture("wsl", ["bash", "-lc", "echo WSL ok"], 6000)
+        if out == "" { return i18n.t(pt, "WSL automation failed or WSL is missing", "Automação WSL falhou ou WSL ausente") }
+        return "WSL: " + util.clip_ascii(shell.trim(out), 48)
+    }
+    if index == 1 {
+        out = shell.capture("mikasa", ["check", "."], 20000)
+        return util.clip_ascii(shell.first_line(out), 60)
+    }
+    ping = shell.capture("powershell", ["-NoProfile", "-Command", "Get-Process grok-agents -EA 0 | Select-Object -First 1 -ExpandProperty Id"], 4000)
+    if ping == "" { return i18n.t(pt, "grok-agents is not running", "grok-agents não está em execução") }
+    return "grok-agents PID " + shell.trim(ping)
+}
+
+/// Abre no editor. Uma edição não salva pede um segundo pedido para descartar.
+pub func bool open_path(mut st: AppState, path: string) {
+    if path == "" { return false }
+    if st.editor.path == path {
+        st.view = VIEW_WORKSPACE
+        st.focus_pane = PANE_EDITOR
+        return true
+    }
+    if st.editor.modified && st.confirm != path {
+        st.confirm = path
+        st.message = i18n.t(st.pt, "Unsaved: Ctrl+S saves, or open again to discard", "Não salvo: Ctrl+S salva, ou abra de novo para descartar")
+        return false
+    }
+    st.confirm = ""
+    _ = editor_mod.load(st.editor, path, st.lsp)
+    st.lsp.diags = []
+    lsp_session.close_completion(st.lsp)
+    lsp_session.send_open(st.lsp, path)
+    if util.index_of(st.tabs, path) < 0 { st.tabs.push(path) }
+    st.view = VIEW_WORKSPACE
+    st.focus_pane = PANE_EDITOR
+    st.message = util.file_name(path) + " · " + st.editor.status + i18n.t(st.pt, " lines", " linhas")
+    return true
+}
+
+pub func void close_tab(mut st: AppState, path: string) {
+    active = st.editor.path == path
+    if active && st.editor.modified && st.confirm != path {
+        st.confirm = path
+        st.message = i18n.t(st.pt, "Unsaved: Ctrl+S saves, or close again to discard", "Não salvo: Ctrl+S salva, ou feche de novo para descartar")
+        return
+    }
+    st.confirm = ""
+    mut out: Vec<string> = []
+    for p in st.tabs {
+        if p != path { out.push(p) }
+    }
+    st.tabs = out
+    if !active { return }
+    editor_mod.close(st.editor)
+    if out.len() > 0 { _ = open_path(st, out[out.len() - 1]) }
+}
+
+pub func string agent_name(st: AppState) {
+    if st.catalog.labels.len() == 0 { return "Agent" }
+    return st.catalog.labels[st.provider_sel]
+}
+
+pub func void harness_tick(mut st: AppState) {
+    chat_session.drain(st.harness, 64)
+    if !st.thinking || !st.harness.finished { return }
+    mut text = st.harness.pending_text.trim()
+    if text == "" { text = i18n.t(st.pt, "(empty response)", "(resposta vazia)") }
+    st.messages.push(chat.Message { role: "assistant", who: agent_name(st), text: text })
+    st.harness.pending_text = ""
+    st.harness.busy = false
+    st.thinking = false
+    st.chat_scroll = 0
+    st.message = ""
+    reload_open(st)
+    refresh_files(st)
+    refresh_git(st)
+}
+
+pub func void lsp_tick(mut st: AppState) {
+    lsp_session.drain(st.lsp, 16)
+    if st.lsp.def_path != "" {
+        target = st.lsp.def_path
+        row = st.lsp.def_line
+        st.lsp.def_path = ""
+        if open_path(st, target) {
+            editor_mod.jump_to(st.editor, row, 0)
+            editor_mod.reveal(st.editor, st.body_rows, st.edit_width)
+        }
+    }
+}
+
+pub func void lsp_maybe_sync(mut st: AppState) {
+    if st.editor.path == "" || !st.editor.modified { return }
+    if st.lsp_sync_hold > 0 {
+        st.lsp_sync_hold -= 1
+        return
+    }
+    body = editor_mod.full_text(st.editor)
+    lsp_session.send_change(st.lsp, st.editor.path, body)
+    st.lsp_sync_hold = 8
+}
+
+pub func bool open_search_hit(mut st: AppState) {
+    if st.search_sel < 0 || st.search_sel >= st.search_hits.len() { return false }
+    hit = st.search_hits[st.search_sel]
+    colon = util.find_sub_from(hit, ":", 2)
+    if colon <= 0 { return false }
+    mut path = hit.slice(0, colon)
+    if !(path.byte_len() > 2 && path.byte_at(1) == 58) { path = st.workspace + "\\" + path }
+    if !open_path(st, path) { return false }
+    row = util.to_int(hit.slice(colon + 1, hit.byte_len()))
+    editor_mod.jump_to(st.editor, row - 1, 0)
+    editor_mod.reveal(st.editor, st.body_rows, st.edit_width)
+    return true
+}
+
+/// O agente pode ter mudado o arquivo aberto; edições não salvas ficam.
+func void reload_open(mut st: AppState) {
+    if st.editor.path == "" || st.editor.modified { return }
+    if read(st.editor.path) == editor_mod.full_text(st.editor) { return }
+    row = st.editor.cursor_row
+    scroll = st.editor.scroll_row
+    _ = editor_mod.load(st.editor, st.editor.path, st.lsp)
+    st.editor.cursor_row = min(row, st.editor.lines.len() - 1)
+    st.editor.scroll_row = min(scroll, st.editor.lines.len() - 1)
+    lsp_session.send_change(st.lsp, st.editor.path, editor_mod.full_text(st.editor))
+}

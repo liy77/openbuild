@@ -1,0 +1,4 @@
+// Inglês por padrão; português quando `pt`.
+pub func string t(pt: bool, en: string, br: string) {
+    return pt ? br : en
+}

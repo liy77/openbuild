@@ -1,0 +1,13 @@
+# OpenBuild — IDE TUI nativa (Mikasa @terminal)
+# Inspiração de layout: OpenTUI (anomalyco) · feature set: Grok Build desktop
+
+[project]
+entry = "src/main.mika"
+
+[build]
+output_dir = "dist"
+release = false
+
+[astra]
+native_target = "windows-x86_64"
+watch_interval_ms = 200

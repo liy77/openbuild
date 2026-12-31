@@ -1,0 +1,38 @@
+// Serviço Mikasa — bridge ACP/WebSocket (Node) para grok-agents local.
+import { env, proc_spawn, proc_alive, proc_kill } from @std
+import { sleep_ms } from @time
+
+mut bridge_handle: int = -1
+
+func string tsx_runner() {
+    root = env("CD")
+    if root != "" { return root + "\\node_modules\\.bin\\tsx.cmd" }
+    return "tsx"
+}
+
+func string bridge_script() {
+    root = env("CD")
+    if root != "" { return root + "\\tools\\acp-bridge.ts" }
+    return "tools\\acp-bridge.ts"
+}
+
+func void ensure_bridge() {
+    if bridge_handle >= 0 && proc_alive(bridge_handle) { return }
+    mut argv: Vec<string> = []
+    argv.push(bridge_script())
+    bridge_handle = proc_spawn(tsx_runner(), argv, env("CD"))
+}
+
+func void _shutdown_bridge() {
+    if bridge_handle >= 0 {
+        if proc_alive(bridge_handle) { proc_kill(bridge_handle) }
+        bridge_handle = -1
+    }
+}
+
+func main() {
+    ensure_bridge()
+    while bridge_handle >= 0 && proc_alive(bridge_handle) {
+        sleep_ms(2000)
+    }
+}

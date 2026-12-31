@@ -1,0 +1,1234 @@
+// OpenBuild IDE — TUI Mikasa com mouse, árvore de arquivos, abas e paleta.
+import { Terminal, Key } from @terminal
+import { env, args, now_ms } from @std
+import { is_dir } from @fs
+import {
+    AppState,
+    VIEW_WORKSPACE,
+    VIEW_SEARCH,
+    VIEW_AUTOMATIONS,
+    VIEW_GIT,
+    VIEW_CONNECTIONS,
+    VIEW_SETTINGS,
+    VIEW_AGENT_CHAT,
+    VIEW_ARTIFACTS,
+    VIEW_EXTENSIONS,
+    PANE_AGENTS,
+    PANE_EDITOR,
+    PANE_FILES,
+} from "./state.mika"
+import data from "./data.mika"
+import ed from "./editor.mika"
+import layout from "./layout.mika"
+import render from "./render.mika"
+import util from "./util.mika"
+import lsp_session from "./lsp_session.mika"
+import chat_session from "./chat_session.mika"
+import chat from "./chat.mika"
+import field from "./field.mika"
+import overlay from "./overlay.mika"
+import finder from "./finder.mika"
+import panel from "./panel.mika"
+import i18n from "./i18n.mika"
+import clipboard from "./clipboard.mika"
+import settings from "./settings.mika"
+import providers from "./providers.mika"
+
+const MOUSE: int = 33554432
+const SHIFT: int = 2097152
+const ALT: int = 4194304
+const CTRL: int = 8388608
+const F1: int = 1114129
+const F3: int = 1114131
+const F12: int = 1114140
+
+func string char_for(code: int) {
+    if code >= 32 && code <= 126 {
+        ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+        return ascii.slice(code - 32, code - 31)
+    }
+    accents = "áàâãéêíóôõúüçÁÀÂÃÉÊÍÓÔÕÚÜÇ"
+    codes: Vec<int> = [225, 224, 226, 227, 233, 234, 237, 243, 244, 245, 250, 252, 231, 193, 192, 194, 195, 201, 202, 205, 211, 212, 213, 218, 220, 199]
+    for i in 0..codes.len() {
+        if codes[i] == code { return accents.slice(i * 2, i * 2 + 2) }
+    }
+    return ""
+}
+
+/// Um vetor novo a cada chamada: listas compartilhadas se misturariam.
+func Vec<string> none() {
+    out: Vec<string> = []
+    return out
+}
+
+func void set_view(mut st: AppState, view: int) {
+    st.view = view
+    st.palette_open = false
+    st.diff = []
+    if view == VIEW_GIT { data.refresh_git(st) }
+    if view == VIEW_CONNECTIONS { data.refresh_connections(st) }
+    name = render.panel_name(view)
+    if view == VIEW_AGENT_CHAT || view == VIEW_SEARCH || name != "" { st.focus_pane = PANE_EDITOR }
+    if name != "" {
+        st.ux.row_sel = 0
+        st.ux.row_scroll = 0
+        chat_session.panel(st.harness, name, "", st.workspace)
+    }
+}
+
+func void reveal_editor(mut st: AppState) {
+    ed.reveal(st.editor, st.body_rows, st.edit_width)
+}
+
+func void cycle_provider(mut st: AppState) {
+    if st.catalog.ids.len() == 0 { return }
+    st.provider_sel = (st.provider_sel + 1) % st.catalog.ids.len()
+    st.model_sel = 0
+    st.message = i18n.t(st.pt, "Provider: ", "Provedor: ") + st.catalog.labels[st.provider_sel]
+}
+
+func void cycle_model(mut st: AppState) {
+    models = providers.models_for(st.catalog, providers.clamp_index(st.provider_sel, st.catalog.ids.len()))
+    if models.len() == 0 { return }
+    st.model_sel = (st.model_sel + 1) % models.len()
+    st.message = i18n.t(st.pt, "Model: ", "Modelo: ") + models[st.model_sel]
+}
+
+func void start_login(mut st: AppState) {
+    chat_session.request_login(st.harness)
+    st.message = i18n.t(st.pt, "Opening Grok Build login…", "Abrindo login Grok Build…")
+}
+
+func void start_key_capture(mut st: AppState) {
+    st.ux.key_target = ""
+    set_view(st, VIEW_AGENT_CHAT)
+    st.key_capture = true
+    field.clear(st.chat)
+    st.message = i18n.t(st.pt, "Paste the API key and press Enter", "Cole a chave de API e tecle Enter")
+}
+
+func void request_quit(mut st: AppState) {
+    if st.editor.modified && st.confirm != "quit" {
+        st.confirm = "quit"
+        st.message = i18n.t(st.pt, "Unsaved: Ctrl+S saves, or quit again to discard", "Não salvo: Ctrl+S salva, ou saia de novo para descartar")
+        return
+    }
+    st.quit = true
+}
+
+func void save(mut st: AppState) {
+    if ed.save(st.editor, st.lsp) {
+        lsp_session.send_change(st.lsp, st.editor.path, ed.full_text(st.editor))
+    }
+    st.confirm = ""
+    ok = !st.editor.modified
+    st.message = ok ? i18n.t(st.pt, "Saved", "Salvo") : i18n.t(st.pt, "Could not save", "Falha ao salvar")
+    data.refresh_git(st)
+}
+
+func void apply_settings(mut st: AppState) {
+    save_prefs(st)
+    st.nerd = settings.use_nerd(st.icons_mode)
+    st.harness.lang = st.pt ? "pt" : "en"
+    st.dirty_refresh = true
+}
+
+func void set_language(mut st: AppState, pt: bool) {
+    st.pt = pt
+    apply_settings(st)
+    st.message = i18n.t(pt, "Language: English", "Idioma: Português")
+}
+
+func void cycle_icons(mut st: AppState) {
+    if st.icons_mode == "auto" { st.icons_mode = "nerd" }
+    else if st.icons_mode == "nerd" { st.icons_mode = "plain" }
+    else { st.icons_mode = "auto" }
+    apply_settings(st)
+}
+
+func void new_chat(mut st: AppState) {
+    if st.thinking { return }
+    st.messages = []
+    st.chat_scroll = 0
+    chat_session.control(st.harness, "new", "")
+    set_view(st, VIEW_AGENT_CHAT)
+    st.focus_pane = PANE_EDITOR
+}
+
+func void panel_action(mut st: AppState, index: int) {
+    rows = panel.rows(st)
+    if index < 0 || index >= rows.len() { return }
+    row = rows[index]
+    if row.kind == "new" { new_chat(st); return }
+    if row.kind == "provider" {
+        st.provider_sel = row.index
+        st.model_sel = 0
+    } else if row.kind == "model" {
+        st.model_sel = row.index
+    } else {
+        return
+    }
+    st.agent_sel = index
+    set_view(st, VIEW_AGENT_CHAT)
+    st.focus_pane = PANE_EDITOR
+}
+
+func bool slash_command(mut st: AppState, text: string) {
+    if !util.starts_with(text, "/") { return false }
+    if text == "/clear" || text == "/new" { new_chat(st) }
+    else if text == "/model" { cycle_model(st) }
+    else if text == "/provider" { cycle_provider(st) }
+    else if text == "/login" { start_login(st) }
+    else if text == "/key" { start_key_capture(st) }
+    else if text == "/lang" { set_language(st, !st.pt) }
+    else if text == "/mode" { cycle_mode(st) }
+    else if text == "/plan" { st.harness.mode = "plan" }
+    else if text == "/ask" { st.harness.mode = "ask" }
+    else if text == "/auto" { st.harness.mode = "auto" }
+    else if util.starts_with(text, "/firecrawl ") {
+        chat_session.request_set_key(st.harness, "firecrawl", text.slice(11, text.byte_len()).trim())
+        st.message = i18n.t(st.pt, "Firecrawl key saved", "Chave do Firecrawl salva")
+    }
+    else { st.message = i18n.t(st.pt, "Commands: ", "Comandos: ") + "/new /plan /ask /auto /model /provider /login /key /firecrawl <key> /lang" }
+    return true
+}
+
+func void cycle_mode(mut st: AppState) {
+    if st.harness.mode == "ask" { st.harness.mode = "auto" }
+    else if st.harness.mode == "auto" { st.harness.mode = "plan" }
+    else { st.harness.mode = "ask" }
+}
+
+func void cancel_agent(mut st: AppState) {
+    chat_session.control(st.harness, "cancel", "")
+    st.message = i18n.t(st.pt, "Cancelling…", "Cancelando…")
+}
+
+func void submit_chat(mut st: AppState) {
+    text = st.chat.text.trim()
+    if text == "" { return }
+    if st.thinking && !st.key_capture {
+        st.message = i18n.t(st.pt, "Wait for the answer", "Espere a resposta")
+        return
+    }
+    field.clear(st.chat)
+    st.chat_scroll = 0
+    pi = providers.clamp_index(st.provider_sel, st.catalog.ids.len())
+    mut provider = "grok_build"
+    if st.catalog.ids.len() > 0 { provider = st.catalog.ids[pi] }
+    if st.key_capture {
+        if st.ux.key_target != "" { provider = st.ux.key_target }
+        st.ux.key_target = ""
+        chat_session.request_set_key(st.harness, provider, text)
+        st.key_capture = false
+        st.message = i18n.t(st.pt, "Saving key…", "Salvando chave…")
+        return
+    }
+    if slash_command(st, text) { return }
+    models = providers.models_for(st.catalog, pi)
+    model = models.len() == 0 ? "default" : models[providers.clamp_index(st.model_sel, models.len())]
+    st.messages.push(chat.Message { role: "user", who: i18n.t(st.pt, "You", "Você"), text: text })
+    st.thinking = true
+    chat_session.send_chat(st.harness, provider, model, st.workspace, chat.history(st.messages))
+}
+
+// ── Paleta ──
+
+func Vec<string> commands(pt: bool) {
+    if pt {
+        return ["> Salvar arquivo", "> Buscar no projeto", "> Git e diff", "> Chat do agente", "> Automações",
+            "> Conexões", "> Configurações", "> Atualizar", "> Recolher painel de agentes",
+            "> Recolher painel de arquivos", "> Trocar provedor", "> Trocar modelo", "> Sair",
+            "> Language: English", "> Nova conversa", "> Modo do agente", "> Artifacts", "> Extensões"]
+    }
+    return ["> Save file", "> Search project", "> Git and diff", "> Agent chat", "> Automations",
+        "> Connections", "> Settings", "> Refresh", "> Toggle agents panel",
+        "> Toggle files panel", "> Next provider", "> Next model", "> Quit",
+        "> Idioma: Português", "> New chat", "> Agent mode", "> Artifacts", "> Extensions"]
+}
+
+func void find_again(mut st: AppState) {
+    if ed.find_next(st.editor, st.ux.find) { reveal_editor(st) }
+    else { st.message = i18n.t(st.pt, "Not found: ", "Não encontrado: ") + st.ux.find }
+}
+
+func void filter_palette(mut st: AppState) {
+    finder.filter(st)
+}
+
+func void open_palette(mut st: AppState, prefix: string) {
+    lsp_session.close_completion(st.lsp)
+    finder.open(st, commands(st.pt), prefix)
+}
+
+func void run_palette(mut st: AppState, index: int) {
+    typed = st.palette.text
+    if util.starts_with(typed, ":") {
+        st.palette_open = false
+        show_line(st, util.to_int(typed.slice(1, typed.byte_len())) - 1)
+        return
+    }
+    if util.starts_with(typed, "/") {
+        st.palette_open = false
+        st.ux.find = typed.slice(1, typed.byte_len())
+        st.view = VIEW_WORKSPACE
+        st.focus_pane = PANE_EDITOR
+        find_again(st)
+        return
+    }
+    if util.starts_with(typed, "#") || util.starts_with(typed, "@") || util.starts_with(typed, "!") || util.starts_with(typed, "=") {
+        target = finder.target(st, index)
+        if target.path == "" { return }
+        st.palette_open = false
+        if target.path != st.editor.path && !data.open_path(st, target.path) { return }
+        if target.line >= 0 { show_line(st, target.line) }
+        else { st.view = VIEW_WORKSPACE; st.focus_pane = PANE_EDITOR }
+        return
+    }
+    if index < 0 || index >= st.palette_items.len() { return }
+    choice = st.palette_items[index]
+    st.palette_open = false
+    if !util.starts_with(typed, ">") {
+        _ = data.open_path(st, st.workspace + "\\" + choice)
+        return
+    }
+    at = util.index_of(commands(st.pt), choice)
+    if at == 0 { save(st) }
+    else if at == 1 { set_view(st, VIEW_SEARCH) }
+    else if at == 2 { set_view(st, VIEW_GIT) }
+    else if at == 3 { set_view(st, VIEW_AGENT_CHAT) }
+    else if at == 4 { set_view(st, VIEW_AUTOMATIONS) }
+    else if at == 5 { set_view(st, VIEW_CONNECTIONS) }
+    else if at == 6 { set_view(st, VIEW_SETTINGS) }
+    else if at == 7 { st.dirty_refresh = true }
+    else if at == 8 { st.left_collapsed = !st.left_collapsed }
+    else if at == 9 { st.right_collapsed = !st.right_collapsed }
+    else if at == 10 { cycle_provider(st) }
+    else if at == 11 { cycle_model(st) }
+    else if at == 12 { request_quit(st) }
+    else if at == 13 { set_language(st, !st.pt) }
+    else if at == 14 { new_chat(st) }
+    else if at == 15 { cycle_mode(st) }
+    else if at == 16 { set_view(st, VIEW_ARTIFACTS) }
+    else if at == 17 { set_view(st, VIEW_EXTENSIONS) }
+}
+
+// ── Mouse ──
+
+func void show_line(mut st: AppState, line: int) {
+    ed.jump_to(st.editor, line, 0)
+    st.view = VIEW_WORKSPACE
+    st.focus_pane = PANE_EDITOR
+    reveal_editor(st)
+}
+
+func void activate_file(mut st: AppState, index: int) {
+    if index < 0 || index >= st.files.len() { return }
+    st.file_sel = index
+    if st.file_dirs[index] != "" { data.toggle_dir(st, st.file_dirs[index]) }
+    else if st.file_paths[index] != "" { _ = data.open_path(st, st.file_paths[index]) }
+}
+
+/// O clique (ou Enter) numa linha de painel.
+func void activate_row(mut st: AppState, at: int) {
+    rows = render.panel_rows(st)
+    if at < 0 || at >= rows.len() { return }
+    parts = util.split_tabs(rows[at])
+    if parts[0] != "i" && parts[0] != "a" { return }
+    st.ux.row_sel = at
+    id = parts[1]
+    if id == "ui:lang" { set_language(st, !st.pt) }
+    else if id == "ui:icons" { cycle_icons(st) }
+    else if id == "ui:provider" { cycle_provider(st) }
+    else if id == "ui:model" { cycle_model(st) }
+    else if id == "ui:mode" { cycle_mode(st) }
+    else if id == "ui:login" { start_login(st) }
+    else if id == "ui:key" { start_key_capture(st) }
+    else if id == "ui:firecrawl" {
+        start_key_capture(st)
+        st.ux.key_target = "firecrawl"
+        st.message = i18n.t(st.pt, "Paste the Firecrawl key and press Enter", "Cole a chave do Firecrawl e tecle Enter")
+    } else {
+        chat_session.panel(st.harness, render.panel_name(st.view), id, st.workspace)
+    }
+}
+
+/// A resposta do harness: linhas novas e o que fazer com elas.
+func void apply_panel(mut st: AppState) {
+    st.harness.panel_ready = false
+    st.ux.rows = util.split_lines(st.harness.panel_rows)
+    if st.harness.panel_note != "" { st.message = st.harness.panel_note }
+    path = st.harness.panel_open
+    prompt = st.harness.panel_prompt
+    st.harness.panel_open = ""
+    st.harness.panel_prompt = ""
+    if path != "" {
+        st.view = VIEW_WORKSPACE
+        st.focus_pane = PANE_EDITOR
+        _ = data.open_path(st, path)
+        st.dirty_refresh = true
+    } else if prompt != "" {
+        set_view(st, VIEW_AGENT_CHAT)
+        field.clear(st.chat)
+        field.insert(st.chat, prompt)
+        submit_chat(st)
+    }
+}
+
+func void click_center(mut st: AppState, lay: layout.Layout, i: int, col: int) {
+    st.focus_pane = PANE_EDITOR
+    if st.view == VIEW_AGENT_CHAT {
+        if i == 0 { cycle_model(st) }
+        else if i == lay.rows - 2 { field.click(st.chat, col - lay.center_x - 4, render.input_width(lay)) }
+        return
+    }
+    if st.view == VIEW_WORKSPACE {
+        if st.editor.path != "" {
+            screen_col = util.bound(col - lay.center_x - layout.GUTTER, 0, 100000)
+            ed.clear_selection(st.editor)
+            ed.jump_to(st.editor, st.editor.scroll_row + i, st.editor.scroll_col + screen_col)
+            cell = i * 1000 + col
+            twice = cell == st.ux.click_cell && now_ms() - st.ux.click_at < 450
+            st.ux.click_cell = cell
+            st.ux.click_at = now_ms()
+            if twice { ed.select_word(st.editor) }
+            else {
+                ed.start_selection(st.editor)
+                st.ux.selecting = true
+            }
+        }
+        return
+    }
+    if st.view == VIEW_GIT {
+        if st.diff.len() > 0 {
+            if i == 0 && st.diff_scroll == 0 { st.diff = [] }
+        } else if i > 0 && i - 1 < st.git_status.len() {
+            data.show_diff(st, st.git_status[i - 1])
+        }
+        return
+    }
+    if st.view == VIEW_SEARCH {
+        if i == 1 { field.click(st.search, col - lay.center_x - 4, render.input_width(lay)) }
+        if i < 3 { return }
+        at = i - 3 + render.search_first(st, lay)
+        if at < st.search_hits.len() {
+            st.search_sel = at
+            _ = data.open_search_hit(st)
+        }
+        return
+    }
+    if render.panel_name(st.view) != "" { activate_row(st, st.ux.row_scroll + i) }
+}
+
+func void click(mut st: AppState, lay: layout.Layout, row: int, col: int) {
+    if st.palette_open {
+        at_box = layout.palette_box(lay.w)
+        rows = layout.palette_rows(lay.h)
+        list = finder.list_width(at_box.width)
+        inside = col >= at_box.col && col < at_box.col + at_box.width && row >= at_box.row - 1 && row <= at_box.row + rows + 2
+        if !inside { st.palette_open = false }
+        else if row == at_box.row { field.click(st.palette, col - at_box.col - 4, at_box.width - 5) }
+        else if row >= at_box.row + 2 && row < at_box.row + 2 + rows && col <= at_box.col + list {
+            run_palette(st, util.bound(st.palette_sel - rows + 1, 0, 100000) + row - at_box.row - 2)
+        }
+        return
+    }
+    if row == layout.ROW_HEADER {
+        labels = layout.view_labels(st.pt)
+        for i in 0..labels.len() {
+            start = layout.view_col(lay.w, i, st.pt)
+            if col >= start && col < start + util.width_of(labels[i]) {
+                set_view(st, i)
+                return
+            }
+        }
+        open_palette(st, "")
+        return
+    }
+    if row == layout.ROW_TABS {
+        mut start = 1
+        for path in st.tabs {
+            size = util.width_of(layout.tab_label(path))
+            if col >= start && col < start + size {
+                // O `×` fica duas colunas antes do fim da aba.
+                if col >= start + size - 3 { data.close_tab(st, path) }
+                else { _ = data.open_path(st, path) }
+                return
+            }
+            start += size + 1
+        }
+        return
+    }
+    if row == layout.ROW_TITLES {
+        if col <= lay.left { st.left_collapsed = !st.left_collapsed }
+        else if col >= lay.right_x { st.right_collapsed = !st.right_collapsed }
+        return
+    }
+    if row == lay.h - 1 || row == lay.h {
+        open_palette(st, "> ")
+        return
+    }
+    i = row - layout.ROW_BODY
+    if i < 0 || i >= lay.rows { return }
+    if st.lsp.completion_open {
+        picked = finder.completion_at(st, lay, row, col)
+        if picked >= 0 { accept_completion(st, picked); return }
+    }
+    lsp_session.close_completion(st.lsp)
+    if col <= lay.left {
+        if st.left_collapsed { st.left_collapsed = false; return }
+        panel_action(st, st.agent_scroll + i)
+        return
+    }
+    if col >= lay.right_x {
+        if st.right_collapsed { st.right_collapsed = false; return }
+        st.focus_pane = PANE_FILES
+        activate_file(st, st.file_scroll + i)
+        return
+    }
+    click_center(st, lay, i, col)
+}
+
+func void accept_completion(mut st: AppState, index: int) {
+    if index >= st.lsp.completions.len() { return }
+    word = lsp_session.label_of(st.lsp.completions[index])
+    lsp_session.close_completion(st.lsp)
+    if st.editor.path == "" || word == lsp_session.NO_MEMBERS { return }
+    // Troca o prefixo já digitado pela sugestão.
+    typed = word_before(st)
+    for _i in 0..util.width_of(typed) { ed.backspace(st.editor) }
+    ed.insert_text(st.editor, word)
+    st.lsp_sync_hold = 2
+}
+
+func void wheel(mut st: AppState, lay: layout.Layout, col: int, delta: int) {
+    step = delta * 3
+    if st.lsp.completion_open {
+        move_completion(st, delta)
+    } else if st.palette_open {
+        st.palette_sel = util.bound(st.palette_sel + delta, 0, util.bound(st.palette_items.len() - 1, 0, 100000))
+    } else if col <= lay.left {
+        st.agent_scroll = util.bound(st.agent_scroll + step, 0, util.bound(panel.rows(st).len() - lay.rows, 0, 100000))
+    } else if col >= lay.right_x {
+        st.file_scroll = util.bound(st.file_scroll + step, 0, util.bound(st.files.len() - lay.rows, 0, 100000))
+    } else if st.view == VIEW_AGENT_CHAT {
+        st.chat_scroll = util.bound(st.chat_scroll - step, 0, util.bound(render.transcript(st, lay.center - 2).len() - 1, 0, 100000))
+    } else if render.panel_name(st.view) != "" {
+        st.ux.row_scroll = util.bound(st.ux.row_scroll + step, 0, util.bound(render.panel_rows(st).len() - lay.rows, 0, 100000))
+    } else if st.view == VIEW_GIT && st.diff.len() > 0 {
+        st.diff_scroll = util.bound(st.diff_scroll + step, 0, util.bound(st.diff.len() - 1, 0, 100000))
+    } else if st.view == VIEW_SEARCH {
+        st.search_sel = util.bound(st.search_sel + step, 0, util.bound(st.search_hits.len() - 1, 0, 100000))
+    } else {
+        ed.scroll(st.editor, step)
+    }
+}
+
+/// A palavra do editor sob o ponteiro; quando ele para nela, pede o hover.
+func void track_point(mut st: AppState, lay: layout.Layout, row: int, col: int) {
+    mut key = ""
+    mut at_row = 0
+    mut at_col = 0
+    i = row - layout.ROW_BODY
+    text_x = lay.center_x + layout.GUTTER
+    if st.view == VIEW_WORKSPACE && st.editor.path != "" && !st.palette_open
+        && i >= 0 && i < lay.rows && col >= text_x && col < lay.center_x + lay.center - 1 {
+        index = st.editor.scroll_row + i
+        if index < st.editor.lines.len() {
+            line = st.editor.lines[index]
+            screen = st.editor.scroll_col + col - text_x
+            if screen < util.width_of(line) {
+                mut at = util.byte_of_col(line, screen)
+                if util.is_word(line.byte_at(at)) {
+                    while at > 0 && util.is_word(line.byte_at(at - 1)) { at -= 1 }
+                    at_row = index
+                    at_col = util.width_of(line.slice(0, at))
+                    key = "${index}:${at}"
+                }
+            }
+        }
+    }
+    if key == st.ux.point_key { return }
+    st.ux.point_key = key
+    st.ux.point_pending = key != ""
+    st.ux.popup = []
+    st.ux.point_row = at_row
+    st.ux.point_col = at_col
+}
+
+/// Pede o tipo e a descrição do ponto; a resposta abre a caixa.
+func void ask_hover(mut st: AppState, row: int, col: int) {
+    lay = layout.of(st.ux.screen_w, st.ux.screen_h, st.left_collapsed, st.right_collapsed, st.ux.left_w, st.ux.right_w)
+    st.ux.popup_row = layout.ROW_BODY + row - st.editor.scroll_row
+    st.ux.popup_col = lay.center_x + layout.GUTTER + col - st.editor.scroll_col
+    line = st.editor.lines[row]
+    // O LSP conta caracteres, não bytes.
+    lsp_session.request_hover(st.lsp, st.editor.path, row, util.width_of(line.slice(0, util.byte_of_col(line, col))))
+}
+
+func void show_hover(mut st: AppState) {
+    st.lsp.hover_ready = false
+    mut lines: Vec<string> = []
+    text = st.lsp.hover_text.trim()
+    if text == "" { lines.push(i18n.t(st.pt, "(no type information here)", "(sem informação de tipo aqui)")) }
+    else { util.wrap(lines, text, 70) }
+    st.ux.popup = lines
+}
+
+func void save_prefs(st: AppState) {
+    settings.save(st.pt, st.icons_mode, st.ux.left_w, st.ux.right_w)
+}
+
+/// Põe a borda do painel na coluna do mouse; estreito demais, recolhe.
+func void resize(mut st: AppState, side: int, col: int) {
+    width = side == 1 ? col - 1 : st.ux.screen_w - col
+    set_width(st, side, width)
+}
+
+func void set_width(mut st: AppState, side: int, width: int) {
+    folded = width < 10
+    fitted = util.bound(width, 14, max(st.ux.screen_w / 2 - 10, 14))
+    if side == 1 {
+        st.left_collapsed = folded
+        if !folded { st.ux.left_w = fitted }
+    } else {
+        st.right_collapsed = folded
+        if !folded { st.ux.right_w = fitted }
+    }
+}
+
+func void handle_mouse(mut st: AppState, lay: layout.Layout, code: int) {
+    kind = (code - MOUSE) / 1000000
+    if st.ux.drag != 0 {
+        // Arrastando a borda de um painel: só o soltar (ou outro clique) termina.
+        if kind == 1 { resize(st, st.ux.drag, (code - MOUSE) % 1000) }
+        else if kind == 6 || kind == 2 { st.ux.drag = 0; save_prefs(st) }
+        return
+    }
+    cell = (code - MOUSE) % 1000000
+    row = cell / 1000
+    col = cell % 1000
+    st.hover_row = row
+    st.hover_col = col
+    st.ux.mouse_row = row
+    st.ux.mouse_col = col
+    if st.ux.selecting {
+        if kind == 1 {
+            // Arrastar além da borda rola o texto.
+            screen_col = util.bound(col - lay.center_x - layout.GUTTER, 0, 100000)
+            ed.jump_to(st.editor, st.editor.scroll_row + row - layout.ROW_BODY, st.editor.scroll_col + screen_col)
+            reveal_editor(st)
+            return
+        }
+        st.ux.selecting = false
+        if !ed.has_selection(st.editor) { ed.clear_selection(st.editor) }
+        if kind == 6 { return }
+    }
+    if kind == 6 { return }
+    if kind == 1 {
+        track_point(st, lay, row, col)
+        return
+    }
+    st.ux.popup = []
+    st.ux.point_pending = false
+    drop_ghost(st)
+    if kind == 2 && !st.palette_open && row >= layout.ROW_TITLES && row < lay.h - 1 {
+        if col == lay.left + 1 { st.ux.drag = 1; return }
+        if col == lay.right_x - 1 { st.ux.drag = 2; return }
+    }
+    if kind == 2 {
+        click(st, lay, row, col)
+    } else if kind == 4 {
+        wheel(st, lay, col, -1)
+    } else if kind == 5 {
+        wheel(st, lay, col, 1)
+    }
+}
+
+// ── Teclado ──
+
+func void move_selection(mut st: AppState, delta: int) {
+    if st.focus_pane == PANE_FILES {
+        st.file_sel = util.bound(st.file_sel + delta, 0, util.bound(st.files.len() - 1, 0, 100000))
+        if st.file_sel < st.file_scroll { st.file_scroll = st.file_sel }
+        if st.file_sel >= st.file_scroll + st.body_rows { st.file_scroll = st.file_sel - st.body_rows + 1 }
+    } else if st.focus_pane == PANE_AGENTS {
+        st.agent_sel = util.bound(st.agent_sel + delta, 0, util.bound(panel.rows(st).len() - 1, 0, 100000))
+        if st.agent_sel < st.agent_scroll { st.agent_scroll = st.agent_sel }
+        if st.agent_sel >= st.agent_scroll + st.body_rows { st.agent_scroll = st.agent_sel - st.body_rows + 1 }
+    } else if st.view == VIEW_SEARCH {
+        st.search_sel = util.bound(st.search_sel + delta, 0, util.bound(st.search_hits.len() - 1, 0, 100000))
+    } else if render.panel_name(st.view) != "" {
+        rows = render.panel_rows(st)
+        // Pula títulos e notas.
+        mut at = st.ux.row_sel + delta
+        while at >= 0 && at < rows.len() {
+            kind = util.split_tabs(rows[at])[0]
+            if kind == "i" || kind == "a" { break }
+            at += delta
+        }
+        if at >= 0 && at < rows.len() { st.ux.row_sel = at }
+        if st.ux.row_sel < st.ux.row_scroll { st.ux.row_scroll = max(st.ux.row_sel - 1, 0) }
+        if st.ux.row_sel >= st.ux.row_scroll + st.body_rows { st.ux.row_scroll = st.ux.row_sel - st.body_rows + 1 }
+    } else if st.view == VIEW_GIT {
+        st.diff_scroll = util.bound(st.diff_scroll + delta, 0, util.bound(st.diff.len() - 1, 0, 100000))
+    }
+}
+
+/// Digita ou edita o campo; devolve false se a tecla não é de texto.
+func bool field_key(mut f: field.Field, key: int) {
+    if field.key(f, key) { return true }
+    ch = char_for(key)
+    if ch == "" { return false }
+    field.insert(f, ch)
+    return true
+}
+
+func void palette_key(mut st: AppState, key: int) {
+    if key == Key::escape() || key == 16 { st.palette_open = false }
+    else if key == Key::enter() { run_palette(st, st.palette_sel) }
+    else if key == Key::tab() { finder.next_mode(st) }
+    else if key == Key::up() || key == 11 { st.palette_sel = util.bound(st.palette_sel - 1, 0, 100000) }
+    else if key == Key::down() || key == 14 { st.palette_sel = util.bound(st.palette_sel + 1, 0, util.bound(st.palette_items.len() - 1, 0, 100000)) }
+    else {
+        before = st.palette.text
+        _ = field_key(st.palette, key)
+        if st.palette.text != before { filter_palette(st) }
+    }
+}
+
+func bool editing(st: AppState) {
+    return st.view == VIEW_WORKSPACE && st.focus_pane == PANE_EDITOR && st.editor.path != ""
+}
+
+func void copy_line(mut st: AppState) {
+    if st.editor.path == "" { return }
+    selected = ed.selected_text(st.editor)
+    text = selected != "" ? selected : st.editor.lines[st.editor.cursor_row] + "\n"
+    st.ux.clip = text
+    clipboard.copy(text)
+    st.message = selected != "" ? i18n.t(st.pt, "Selection copied", "Seleção copiada") : i18n.t(st.pt, "Line copied", "Linha copiada")
+}
+
+/// Texto colado entra como veio: sem fechar pares nem reindentar.
+func void paste_text(mut st: AppState, text: string) {
+    if text == "" { return }
+    clean = text.replace("\r", "").replace("\t", "    ")
+    if editing(st) {
+        ed.delete_selection(st.editor)
+        ed.insert_block(st.editor, clean)
+        st.lsp_sync_hold = 2
+        reveal_editor(st)
+    } else if st.view == VIEW_AGENT_CHAT {
+        field.insert(st.chat, clean.replace("\n", " "))
+    } else if st.view == VIEW_SEARCH {
+        field.insert(st.search, clean.replace("\n", " "))
+    }
+}
+
+/// Ctrl+C: seleção, linha, mensagem ou última resposta. Só sai se não há o que copiar.
+func void copy_or_quit(mut st: AppState) {
+    if editing(st) && !st.palette_open { copy_line(st); return }
+    if st.thinking { cancel_agent(st); return }
+    if st.view == VIEW_AGENT_CHAT {
+        mut text = st.chat.all ? st.chat.text : ""
+        if text == "" {
+            for msg in st.messages {
+                if msg.role == "assistant" { text = msg.text }
+            }
+        }
+        if text != "" {
+            clipboard.copy(text)
+            st.message = i18n.t(st.pt, "Copied", "Copiado")
+            return
+        }
+    }
+    request_quit(st)
+}
+
+func bool is_text(key: int) {
+    return key >= 0 && key < MOUSE && (char_for(key) != "" || key == Key::enter() || key == Key::tab())
+}
+
+func string text_of(key: int) {
+    if key == Key::enter() { return "\n" }
+    if key == Key::tab() { return "\t" }
+    return char_for(key)
+}
+
+func string word_before(st: AppState) {
+    line = st.editor.lines[st.editor.cursor_row]
+    mut start = st.editor.cursor_col
+    while start > 0 && util.is_word(line.byte_at(start - 1)) { start -= 1 }
+    return line.slice(start, st.editor.cursor_col)
+}
+
+func void complete(mut st: AppState) {
+    st.lsp.pending = false
+    if st.editor.path == "" { return }
+    line = st.editor.lines[st.editor.cursor_row]
+    st.lsp.complete_prefix = word_before(st)
+    // O servidor precisa do texto atual antes de sugerir.
+    lsp_session.send_change(st.lsp, st.editor.path, ed.full_text(st.editor))
+    lsp_session.request_complete(st.lsp, st.editor.path, st.editor.cursor_row, util.width_of(line.slice(0, st.editor.cursor_col)))
+}
+
+func void move_completion(mut st: AppState, delta: int) {
+    n = st.lsp.completions.len()
+    if n > 0 { st.lsp.complete_sel = (st.lsp.complete_sel + delta + n) % n }
+}
+
+/// Depois de digitar: filtra o menu aberto, ou agenda um pedido ao servidor.
+func void suggest(mut st: AppState, typed: string) {
+    word = word_before(st)
+    member = typed == "." || (typed == ":" && util.ends_with(st.editor.lines[st.editor.cursor_row].slice(0, st.editor.cursor_col), "::"))
+    letter = typed != "" && util.is_word(typed.byte_at(0))
+    if member { lsp_session.close_completion(st.lsp); st.lsp.pending = true }
+    else if letter && word != "" && !util.is_digits(word) {
+        if st.lsp.complete_all.len() > 0 { lsp_session.narrow(st.lsp, word) }
+        else if !st.lsp.waiting { st.lsp.pending = true }
+        else { st.lsp.complete_prefix = word }
+    } else { lsp_session.close_completion(st.lsp) }
+}
+
+func void drop_ghost(mut st: AppState) {
+    st.ux.ghost = ""
+    st.ux.ghost_pending = false
+    st.harness.ghost_waiting = false
+    st.harness.ghost_id = 0
+}
+
+/// Pede uma sugestão quando a digitação para, se o cursor está no fim da linha.
+func string current_model(st: AppState) {
+    models = providers.models_for(st.catalog, providers.clamp_index(st.provider_sel, st.catalog.ids.len()))
+    return models.len() == 0 ? "default" : models[providers.clamp_index(st.model_sel, models.len())]
+}
+
+func void ask_ghost(mut st: AppState) {
+    st.ux.ghost_pending = false
+    if !editing(st) || st.catalog.labels.len() == 0 { return }
+    buf = st.editor
+    line = buf.lines[buf.cursor_row]
+    tail = line.slice(buf.cursor_col, line.byte_len())
+    for i in 0..tail.byte_len() {
+        b = tail.byte_at(i)
+        if b != 32 && b != 41 && b != 93 && b != 125 && b != 34 && b != 39 && b != 44 && b != 59 { return }
+    }
+    mut before = ""
+    for r in max(buf.cursor_row - 120, 0)..buf.cursor_row { before = before + buf.lines[r] + "\n" }
+    mut after = tail
+    for r in buf.cursor_row + 1..util.bound(buf.cursor_row + 40, 0, buf.lines.len()) { after = after + "\n" + buf.lines[r] }
+    before = before + line.slice(0, buf.cursor_col)
+    if before.trim() == "" { return }
+    st.ux.ghost_row = buf.cursor_row
+    st.ux.ghost_col = buf.cursor_col
+    st.ux.ghost_path = buf.path
+    chat_session.request_suggestion(st.harness, st.catalog.ids[st.provider_sel], current_model(st), buf.path, before, after)
+}
+
+func void show_ghost(mut st: AppState) {
+    st.harness.ghost_ready = false
+    if st.harness.ghost_note != "" { st.message = st.harness.ghost_note }
+    buf = st.editor
+    // O cursor andou enquanto a resposta vinha: descarta.
+    if buf.path != st.ux.ghost_path || buf.cursor_row != st.ux.ghost_row || buf.cursor_col != st.ux.ghost_col { return }
+    st.ux.ghost = st.harness.ghost_text
+}
+
+func void editor_key(mut st: AppState, pressed: int) {
+    mut key = pressed
+    // Shift+movimento estende a seleção; movimento sem Shift desfaz.
+    plain = pressed >= SHIFT + Key::up() && pressed < SHIFT + SHIFT ? pressed - SHIFT : pressed
+    held = plain != pressed
+    moves = plain == Key::up() || plain == Key::down() || plain == Key::left() || plain == Key::right()
+        || plain == Key::home() || plain == Key::end() || plain == Key::page_up() || plain == Key::page_down()
+        || plain == CTRL + Key::left() || plain == CTRL + Key::right() || plain == CTRL + Key::home() || plain == CTRL + Key::end()
+    if moves {
+        key = plain
+        if held { ed.start_selection(st.editor) } else { ed.clear_selection(st.editor) }
+        lsp_session.close_completion(st.lsp) 
+    }
+    if key == 1 {
+        ed.select_all(st.editor)
+        drop_ghost(st)
+        lsp_session.close_completion(st.lsp)
+        reveal_editor(st)
+        return
+    }
+    if ed.has_selection(st.editor) && !moves {
+        drop_ghost(st)
+        lsp_session.close_completion(st.lsp)
+        ch = char_for(key)
+        mut done = true
+        if key == 24 { copy_line(st); ed.delete_selection(st.editor) }
+        else if key == 22 { paste_text(st, clipboard.paste()) }
+        else if key == Key::backspace() || key == Key::delete() || key == CTRL + Key::backspace() { ed.delete_selection(st.editor) }
+        else if key == Key::tab() { ed.shift_selection(st.editor, false) }
+        else if key == SHIFT + Key::tab() { ed.shift_selection(st.editor, true) }
+        else if ch != "" { if !ed.surround(st.editor, ch) { ed.delete_selection(st.editor); ed.type_char(st.editor, ch) } }
+        else if key == Key::enter() { ed.delete_selection(st.editor); ed.new_line(st.editor) }
+        else { done = false }
+        if done {
+            st.lsp_sync_hold = 2
+            reveal_editor(st)
+            return
+        }
+        ed.clear_selection(st.editor)
+    }
+    if key == CTRL + Key::left() || key == CTRL + Key::right() {
+        ed.move_word(st.editor, key == CTRL + Key::left() ? -1 : 1)
+        reveal_editor(st)
+        return
+    }
+    if key == 24 { copy_line(st); ed.delete_line(st.editor); st.lsp_sync_hold = 2; reveal_editor(st); return }
+    if key == 22 { paste_text(st, clipboard.paste()); return }
+    if st.ux.ghost != "" && key == Key::tab() {
+        lsp_session.close_completion(st.lsp)
+        ed.insert_block(st.editor, st.ux.ghost)
+        drop_ghost(st)
+        st.lsp_sync_hold = 2
+        reveal_editor(st)
+        return
+    }
+    if pressed >= SHIFT + Key::up() && pressed <= SHIFT + Key::right() { key = pressed - SHIFT }
+    // Digitar o começo da sugestão vai consumindo o texto cinza.
+    typed_char = char_for(key)
+    if st.ux.ghost != "" && typed_char != "" && util.starts_with(st.ux.ghost, typed_char) {
+        st.ux.ghost = st.ux.ghost.slice(typed_char.byte_len(), st.ux.ghost.byte_len())
+    } else {
+        keep = st.ux.ghost != "" && key == Key::escape()
+        if !keep { drop_ghost(st) }
+        st.ux.ghost_pending = typed_char != "" || key == Key::enter() || key == Key::backspace()
+    }
+    if st.lsp.completion_open {
+        if key == Key::enter() || key == Key::tab() { accept_completion(st, st.lsp.complete_sel); reveal_editor(st); return }
+        if key == Key::up() || key == 16 { move_completion(st, -1); return }
+        if key == Key::down() || key == 14 { move_completion(st, 1); return }
+    }
+    if key == Key::backspace() && st.lsp.complete_all.len() > 0 {
+        ed.backspace(st.editor)
+        st.lsp_sync_hold = 2
+        word = word_before(st)
+        if word == "" { lsp_session.close_completion(st.lsp) } else { lsp_session.narrow(st.lsp, word) }
+        reveal_editor(st)
+        return
+    }
+    if char_for(key) == "" && key != CTRL + 32 { lsp_session.close_completion(st.lsp) }
+    if key == 26 { ed.history(st.editor, true); st.lsp_sync_hold = 2 }
+    else if key == 25 || key == SHIFT + 26 { ed.history(st.editor, false); st.lsp_sync_hold = 2 }
+    else if key == Key::home() { ed.home(st.editor) }
+    else if key == Key::end() { ed.line_end(st.editor) }
+    else if key == CTRL + Key::home() { ed.jump_to(st.editor, 0, 0) }
+    else if key == CTRL + Key::end() { ed.jump_to(st.editor, st.editor.lines.len() - 1, 100000) }
+    else if key == Key::page_up() { ed.move_vertical(st.editor, -st.body_rows) }
+    else if key == Key::page_down() { ed.move_vertical(st.editor, st.body_rows) }
+    else if key == Key::delete() { ed.delete_forward(st.editor); st.lsp_sync_hold = 2 }
+    else if key == Key::left() { ed.move_horizontal(st.editor, -1) }
+    else if key == Key::right() { ed.move_horizontal(st.editor, 1) }
+    else if key == Key::up() { ed.move_vertical(st.editor, -1) }
+    else if key == Key::down() { ed.move_vertical(st.editor, 1) }
+    else if key == ALT + Key::up() { ed.move_line(st.editor, -1); st.lsp_sync_hold = 2 }
+    else if key == ALT + Key::down() { ed.move_line(st.editor, 1); st.lsp_sync_hold = 2 }
+    else if key == ALT + SHIFT + Key::up() { ed.duplicate_line(st.editor, false); st.lsp_sync_hold = 2 }
+    else if key == ALT + SHIFT + Key::down() { ed.duplicate_line(st.editor, true); st.lsp_sync_hold = 2 }
+    else if key == SHIFT + 11 { ed.delete_line(st.editor); st.lsp_sync_hold = 2 }
+    else if key == CTRL + Key::enter() { ed.insert_line(st.editor, st.editor.cursor_row + 1, ""); st.lsp_sync_hold = 2 }
+    else if key == CTRL + 47 { ed.toggle_comment(st.editor); st.lsp_sync_hold = 2 }
+    else if key == SHIFT + Key::tab() { ed.outdent(st.editor); st.lsp_sync_hold = 2 }
+    else if key == 24 { copy_line(st); ed.delete_line(st.editor); st.lsp_sync_hold = 2 }
+    else if key == 22 { if st.ux.clip != "" { ed.insert_line(st.editor, st.editor.cursor_row, st.ux.clip) } }
+    else if key == Key::enter() { ed.new_line(st.editor); st.lsp_sync_hold = 2 }
+    else if key == Key::backspace() || key == CTRL + Key::backspace() { ed.backspace(st.editor); st.lsp_sync_hold = 2 }
+    else if key == Key::tab() { ed.insert_text(st.editor, "    "); st.lsp_sync_hold = 2 }
+    else if key == CTRL + 32 { complete(st) }
+    else if key == 11 { ask_hover(st, st.editor.cursor_row, util.width_of(st.editor.lines[st.editor.cursor_row].slice(0, st.editor.cursor_col))) }
+    else if key == F12 { lsp_session.request_definition(st.lsp, st.editor.path, st.editor.cursor_row, st.editor.cursor_col) }
+    else {
+        ch = char_for(key)
+        if ch != "" { ed.type_char(st.editor, ch); st.lsp_sync_hold = 2; suggest(st, ch) }
+    }
+    reveal_editor(st)
+}
+
+func void cycle_tab(mut st: AppState, delta: int) {
+    n = st.tabs.len()
+    if n == 0 { return }
+    at = util.index_of(st.tabs, st.editor.path)
+    _ = data.open_path(st, st.tabs[(at + delta + n) % n])
+}
+
+func void handle_key(mut st: AppState, key: int) {
+    st.ux.popup = []
+    st.ux.point_pending = false
+    if key == 17 { request_quit(st); return }
+    if st.palette_open { palette_key(st, key); return }
+    if st.harness.permission != "" && st.view == VIEW_AGENT_CHAT {
+        if key == 121 || key == 115 { chat_session.control(st.harness, "permit", "yes") }
+        else if key == 97 { chat_session.control(st.harness, "permit", "always") }
+        else if key == 110 || key == Key::escape() { chat_session.control(st.harness, "permit", "no") }
+        return
+    }
+    if (key == 16 && !st.lsp.completion_open) || key == 5 { open_palette(st, ""); return }
+    if key == F1 + 3 { open_palette(st, "#"); return }
+    if key == F1 + 5 { open_palette(st, "@"); return }
+    if key == F1 + 6 { open_palette(st, "="); return }
+    if key == F1 + 7 { open_palette(st, "!"); return }
+    if key == 32 && !editing(st) && st.focus_pane == PANE_FILES { open_palette(st, ""); return }
+    if key == F1 || key == SHIFT + 16 { open_palette(st, "> "); return }
+    if key == 7 { open_palette(st, ":"); return }
+    if key == 6 && st.view == VIEW_WORKSPACE && st.editor.path != "" { open_palette(st, "/"); return }
+    if key == F3 { find_again(st); return }
+    if key == SHIFT + 6 { open_palette(st, "#"); return }
+    if key == 12 { set_view(st, VIEW_AGENT_CHAT); return }
+    if key == CTRL + Key::page_down() { cycle_tab(st, 1); return }
+    if key == CTRL + Key::page_up() { cycle_tab(st, -1); return }
+    if key == 23 && st.view == VIEW_WORKSPACE && st.editor.path != "" { data.close_tab(st, st.editor.path); return }
+    if key == SHIFT + Key::tab() && st.view == VIEW_AGENT_CHAT { cycle_mode(st); return }
+    if key == 19 { save(st); return }
+    if key == 2 { st.right_collapsed = !st.right_collapsed; return }
+    if key == 10 { st.left_collapsed = !st.left_collapsed; return }
+    if key == 18 { st.dirty_refresh = true; st.message = i18n.t(st.pt, "Refreshing…", "Atualizando…"); return }
+    if key == Key::escape() {
+        if st.lsp.completion_open { lsp_session.close_completion(st.lsp) }
+        else if st.ux.ghost != "" { drop_ghost(st) }
+        else if st.thinking && st.view == VIEW_AGENT_CHAT { cancel_agent(st) }
+        else if st.diff.len() > 0 { st.diff = [] }
+        else if st.view != VIEW_WORKSPACE { set_view(st, VIEW_WORKSPACE); st.key_capture = false }
+        else if st.focus_pane == PANE_EDITOR { st.focus_pane = PANE_FILES }
+        else { request_quit(st) }
+        return
+    }
+    if key == ALT + Key::left() || key == ALT + Key::right() {
+        side = st.focus_pane == PANE_FILES ? 2 : 1
+        current = side == 1 ? (st.left_collapsed ? 8 : layout.of(st.ux.screen_w, st.ux.screen_h, st.left_collapsed, st.right_collapsed, st.ux.left_w, st.ux.right_w).left) : (st.right_collapsed ? 8 : layout.of(st.ux.screen_w, st.ux.screen_h, st.left_collapsed, st.right_collapsed, st.ux.left_w, st.ux.right_w).right)
+        // A seta empurra a borda: no painel da direita, para a esquerda ele cresce.
+        grow = (key == ALT + Key::right()) == (side == 1)
+        set_width(st, side, current + (grow ? 4 : -4))
+        save_prefs(st)
+        return
+    }
+    if editing(st) { editor_key(st, key); return }
+    if st.view == VIEW_AGENT_CHAT && st.focus_pane == PANE_EDITOR {
+        if key == Key::enter() { submit_chat(st) }
+        else if key == Key::tab() { st.focus_pane = PANE_FILES }
+        else if key == Key::page_up() { st.chat_scroll = util.bound(st.chat_scroll + st.body_rows / 2, 0, max(render.transcript(st, st.edit_width + 4).len() - 1, 0)) }
+        else if key == Key::page_down() { st.chat_scroll = max(st.chat_scroll - st.body_rows / 2, 0) }
+        else { _ = field_key(st.chat, key) }
+        return
+    }
+    if st.view == VIEW_SEARCH && st.focus_pane == PANE_EDITOR {
+        if key == Key::enter() {
+            // Enter de novo, com os mesmos termos, abre o resultado marcado.
+            if st.searched == st.search.text { _ = data.open_search_hit(st) }
+            else {
+                data.refresh_search(st)
+                st.searched = st.search.text
+            }
+            return
+        }
+        if field_key(st.search, key) { return }
+    }
+    if key == 113 { request_quit(st) }
+    else if key >= 49 && key <= 57 { set_view(st, key - 49) }
+    else if key == 47 { set_view(st, VIEW_SEARCH) }
+    else if key == 64 { set_view(st, VIEW_AGENT_CHAT) }
+    else if key == Key::tab() {
+        st.focus_pane = (st.focus_pane + 1) % 3
+    }
+    else if key == Key::up() || key == 107 { move_selection(st, -1) }
+    else if key == Key::down() || key == 106 { move_selection(st, 1) }
+    else if key == Key::enter() {
+        if st.focus_pane == PANE_FILES { activate_file(st, st.file_sel) }
+        else if st.focus_pane == PANE_AGENTS { panel_action(st, st.agent_sel) }
+        else if render.panel_name(st.view) != "" { activate_row(st, st.ux.row_sel) }
+    }
+}
+
+func main() {
+    term = Terminal::stdout()
+    if !term.is_tty() {
+        _ = term.write_line("OpenBuild needs a terminal. Run: openbuild")
+        return
+    }
+    given = args()
+    mut ws = env("CD")
+    if given.len() > 0 && is_dir(given[0]) { ws = given[0] }
+    if ws == "" || !is_dir(ws) {
+        home = env("USERPROFILE")
+        if home == "" { home = env("HOME") }
+        candidate = home + "\\Projects"
+        ws = is_dir(candidate) ? candidate : home
+    }
+    prefs = settings.load()
+    mut st = AppState {
+        pt: prefs.pt,
+        icons_mode: prefs.icons,
+        nerd: settings.use_nerd(prefs.icons),
+        file_indent: none(),
+        git_paths: none(),
+        git_codes: none(),
+        workspace: ws,
+        view: VIEW_WORKSPACE,
+        focus_pane: PANE_FILES,
+        left_collapsed: false,
+        right_collapsed: false,
+        agent_sel: 0,
+        agent_scroll: 0,
+        file_sel: 0,
+        file_scroll: 0,
+        auto_sel: 0,
+        search: field.empty(),
+        searched: "",
+        message: i18n.t(prefs.pt, "Click to open · Ctrl+P palette", "Clique para abrir · Ctrl+P paleta"),
+        files: none(),
+        file_paths: none(),
+        file_dirs: none(),
+        expanded: none(),
+        tabs: none(),
+        git_branch: "",
+        git_status: none(),
+        diff: none(),
+        diff_scroll: 0,
+        search_hits: none(),
+        wsl_line: "",
+        docker_line: "",
+        discord_line: "",
+        automations: none(),
+        editor: ed.empty(),
+        lsp: lsp_session.offline(),
+        lsp_sync_hold: 0,
+        search_sel: 0,
+        dirty_refresh: true,
+        catalog: providers.load(),
+        provider_sel: 0,
+        model_sel: 0,
+        messages: none(),
+        thinking: false,
+        chat: field.empty(),
+        chat_scroll: 0,
+        key_capture: false,
+        harness: chat_session.offline(),
+        hover_row: 0,
+        hover_col: 0,
+        body_rows: 20,
+        edit_width: 60,
+        palette_open: false,
+        palette: field.empty(),
+        palette_all: none(),
+        palette_items: none(),
+        palette_sel: 0,
+        confirm: "",
+        quit: false,
+        ux: overlay.Overlay {
+            find: "",
+            mouse_row: 0,
+            mouse_col: 0,
+            point_key: "",
+            point_pending: false,
+            point_row: 0,
+            point_col: 0,
+            popup: none(),
+            popup_row: 0,
+            popup_col: 0,
+            screen_w: 80,
+            screen_h: 24,
+            clip: "",
+            rows: none(),
+            row_sel: 0,
+            row_scroll: 0,
+            key_target: "",
+            grep_pending: false,
+            ghost: "",
+            drag: 0,
+            selecting: false,
+            click_at: 0,
+            click_cell: 0,
+            left_w: prefs.left_w,
+            right_w: prefs.right_w,
+            ghost_pending: false,
+            ghost_row: 0,
+            ghost_col: 0,
+            ghost_path: "",
+            preview: none(),
+            preview_path: "",
+            preview_top: 0,
+            preview_hit: -1,
+            recent: none(),
+        },
+    }
+    _ = term.alternate_screen()
+    _ = term.clear()
+    _ = term.write_line("OpenBuild…")
+    data.load_automation_labels(st)
+    data.refresh_all(st)
+    lsp_session.start(st.lsp, ws)
+    st.harness.lang = st.pt ? "pt" : "en"
+    chat_session.start(st.harness, ws)
+    chat_session.request_status(st.harness)
+    chat_session.panel(st.harness, "startup", "", ws)
+    _ = term.enable_mouse()
+    while !st.quit {
+        if st.dirty_refresh { data.refresh_all(st) }
+        data.lsp_tick(st)
+        if st.lsp.hover_ready { show_hover(st) }
+        if st.harness.panel_ready { apply_panel(st) }
+        data.harness_tick(st)
+        if st.harness.ghost_ready { show_ghost(st) }
+        data.lsp_maybe_sync(st)
+        lay = layout.of(term.width(), term.height(), st.left_collapsed, st.right_collapsed, st.ux.left_w, st.ux.right_w)
+        st.ux.screen_w = term.width()
+        st.ux.screen_h = term.height()
+        st.body_rows = util.bound(lay.rows, 1, 1000)
+        st.edit_width = util.bound(lay.center - layout.GUTTER, 10, 1000)
+        _ = term.begin_frame()
+        render.draw(st, term)
+        _ = term.end_frame()
+        mut wait = st.thinking ? 120 : 600
+        if render.panel_name(st.view) != "" { wait = 150 }
+        if st.ux.point_pending { wait = 350 }
+        if st.lsp.waiting { wait = 40 }
+        if st.lsp.pending || st.ux.grep_pending { wait = 120 }
+        else if st.ux.ghost_pending { wait = 500 }
+        if st.harness.ghost_waiting { wait = 80 }
+        key = term.read_key(wait)
+        if key == -8 && st.lsp.pending { complete(st) }
+        else if key == -8 && st.ux.ghost_pending { ask_ghost(st) }
+        if key == -8 && st.ux.grep_pending { finder.grep(st) }
+        if key == -8 && st.ux.point_pending {
+            st.ux.point_pending = false
+            ask_hover(st, st.ux.point_row, st.ux.point_col)
+        }
+        // Colar no terminal chega como uma rajada de teclas: junta e insere de uma vez.
+        if is_text(key) && !st.palette_open && (editing(st) || st.view == VIEW_AGENT_CHAT) {
+            mut burst: Vec<int> = [key]
+            mut next = term.read_key(4)
+            while is_text(next) && burst.len() < 4000 {
+                burst.push(next)
+                next = term.read_key(4)
+            }
+            if burst.len() >= 4 {
+                mut text = ""
+                for k in burst { text = text + text_of(k) }
+                st.ux.popup = []
+                drop_ghost(st)
+                lsp_session.close_completion(st.lsp)
+                paste_text(st, text)
+            } else {
+                for k in burst { handle_key(st, k) }
+            }
+            if next >= MOUSE { handle_mouse(st, lay, next) }
+            else if next >= 0 { handle_key(st, next) }
+            continue
+        }
+        if key == -6 {
+            copy_or_quit(st)
+        }
+        else if key >= MOUSE { handle_mouse(st, lay, key) }
+        else if key >= 0 { handle_key(st, key) }
+    }
+    _ = term.disable_mouse()
+    lsp_session.stop(st.lsp)
+    chat_session.stop(st.harness)
+    _ = term.show_cursor()
+    _ = term.main_screen()
+}

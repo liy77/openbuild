@@ -1,0 +1,39 @@
+import { proc_spawn, proc_try_stdout, proc_alive, proc_kill, sleep_ms } from @std
+import util from "./util.mika"
+
+/// Roda o programa e junta a saída até ele terminar ou estourar o tempo.
+pub func string capture(program: string, argv: Vec<string>, timeout_ms: int) {
+    h = proc_spawn(program, argv, "")
+    if h < 0 { return "" }
+    mut out = ""
+    mut waited = 0
+    mut idle = 0
+    mut count = 0
+    while waited < timeout_ms && count < 600 {
+        line = proc_try_stdout(h)
+        if line != "" {
+            out = out + line.trim_end() + "\n"
+            count += 1
+            idle = 0
+            continue
+        }
+        if !proc_alive(h) {
+            idle += 1
+            if idle > 4 { break }
+        }
+        sleep_ms(8)
+        waited += 8
+    }
+    if proc_alive(h) { _ = proc_kill(h) }
+    return out
+}
+
+pub func string first_line(blob: string) {
+    lines = util.lines_of(blob)
+    if lines.len() == 0 { return "" }
+    return lines[0]
+}
+
+pub func string trim(blob: string) {
+    return blob.trim()
+}

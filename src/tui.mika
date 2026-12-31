@@ -1,0 +1,9 @@
+import { Terminal } from @terminal
+
+pub func void plain(term: Terminal, text: string, fg: int) {
+    _ = term.styled(text, fg, -1, 0)
+}
+
+pub func void styled(term: Terminal, text: string, fg: int, bg: int, flags: int) {
+    _ = term.styled(text, fg, bg, flags)
+}

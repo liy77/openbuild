@@ -1,0 +1,416 @@
+// Buscador no estilo do Telescope (lista à esquerda, prévia à direita) e o
+// menu de sugestões junto ao cursor.
+//
+// O prefixo escolhe a fonte: nada = arquivos, `>` comandos, `#` texto no
+// projeto, `@` símbolos do arquivo, `!` diagnósticos, `=` abas abertas,
+// `:` linha, `/` busca no arquivo.
+import { Terminal } from @terminal
+import { read, is_file } from @fs
+import theme from "./theme.mika"
+import highlight from "./highlight.mika"
+import util from "./util.mika"
+import layout from "./layout.mika"
+import field from "./field.mika"
+import shell from "./shell.mika"
+import data from "./data.mika"
+import lsp_session from "./lsp_session.mika"
+import i18n from "./i18n.mika"
+import { AppState } from "./state.mika"
+
+const SELECT: int = 19278402
+const HIT: int = 18753336
+const RED: int = 33445236
+const YELLOW: int = 33475692
+const BLUE: int = 28364031
+const GREEN: int = 27185772
+
+pub class Target {
+    path: string
+    line: int
+}
+
+pub func void open(mut st: AppState, commands: Vec<string>, prefix: string) {
+    mut all: Vec<string> = []
+    for c in commands { all.push(c) }
+    listed = shell.capture("rg", ["--files", "--hidden", "-g", "!.git", "-g", "!node_modules", "-g", "!target", "-g", "!dist", st.workspace], 4000)
+    head = st.workspace + "\\"
+    for line in util.lines_of(listed) {
+        if line == "" { continue }
+        all.push(util.starts_with(line, head) ? line.slice(head.byte_len(), line.byte_len()) : line)
+        if all.len() >= 3000 { break }
+    }
+    if listed == "" { data.collect_files(all, st.workspace, "", 0) }
+    st.palette_all = all
+    field.clear(st.palette)
+    field.insert(st.palette, prefix)
+    st.palette_open = true
+    st.ux.popup = []
+    st.ux.preview_path = ""
+    filter(st)
+}
+
+pub func void next_mode(mut st: AppState) {
+    modes = ["", "#", "@", "=", "!", ">"]
+    text = st.palette.text
+    mut at = 0
+    mut rest = text
+    for i in 1..modes.len() {
+        if util.starts_with(text, modes[i]) {
+            at = i
+            rest = text.slice(1, text.byte_len())
+        }
+    }
+    field.clear(st.palette)
+    field.insert(st.palette, modes[(at + 1) % modes.len()] + rest.trim())
+    filter(st)
+}
+
+/// Pontos de um casamento em subsequência; -1 quando não casa.
+func int score(text: string, query: string) {
+    n = text.byte_len()
+    m = query.byte_len()
+    mut name = 0
+    for i in 0..n {
+        if text.byte_at(i) == 92 { name = i + 1 }
+    }
+    mut q = 0
+    mut points = 0
+    mut last = -2
+    mut i = 0
+    while i < n && q < m {
+        if text.byte_at(i) == query.byte_at(q) {
+            points += 10
+            if i == last + 1 { points += 15 }
+            if i >= name { points += 8 }
+            if i == name { points += 20 }
+            last = i
+            q += 1
+        }
+        i += 1
+    }
+    if q < m { return -1 }
+    return max(points - n / 4, 0)
+}
+
+func Vec<string> fuzzy(entries: Vec<string>, query: string, commands: bool) {
+    wanted = query.to_lowercase().replace("/", "\\").replace(" ", "")
+    mut names: Vec<string> = []
+    mut points: Vec<int> = []
+    for entry in entries {
+        if util.starts_with(entry, "> ") != commands { continue }
+        if wanted == "" {
+            names.push(entry)
+            if names.len() >= 200 { break }
+            continue
+        }
+        s = score(entry.to_lowercase().replace(" ", ""), wanted)
+        if s >= 0 { names.push(entry); points.push(s) }
+    }
+    if wanted == "" { return names }
+    mut out: Vec<string> = []
+    mut used: Vec<int> = []
+    for _k in 0..min(names.len(), 60) {
+        mut best = -1
+        mut top = -1
+        for i in 0..points.len() {
+            if points[i] > top { top = points[i]; best = i }
+        }
+        if best < 0 { break }
+        out.push(names[best])
+        points[best] = -1
+    }
+    return out
+}
+
+func bool is_symbol(line: string) {
+    text = line.trim()
+    for head in ["func ", "pub func ", "class ", "pub class ", "enum ", "pub enum ", "trait ", "pub trait ",
+        "function ", "export function ", "export async function ", "async function ", "export class ", "interface ",
+        "fn ", "pub fn ", "struct ", "pub struct ", "impl ", "def ", "const ", "pub const ", "export const ", "## ", "# "] {
+        if util.starts_with(text, head) { return true }
+    }
+    return false
+}
+
+pub func void filter(mut st: AppState) {
+    text = st.palette.text
+    mode = text == "" ? "" : text.slice(0, 1)
+    rest = text == "" ? "" : text.slice(1, text.byte_len()).trim()
+    wanted = rest.to_lowercase()
+    mut out: Vec<string> = []
+    st.palette_sel = 0
+    st.ux.grep_pending = false
+    if mode == ":" || mode == "/" {
+        out.push(i18n.t(st.pt, mode == ":" ? "Enter: go to line" : "Enter: find next (F3 repeats)",
+            mode == ":" ? "Enter: ir para a linha" : "Enter: próxima ocorrência (F3 repete)"))
+    } else if mode == "#" {
+        st.ux.grep_pending = rest.byte_len() >= 2
+        out.push(i18n.t(st.pt, rest.byte_len() >= 2 ? "searching…" : "type at least 2 characters",
+            rest.byte_len() >= 2 ? "procurando…" : "digite ao menos 2 caracteres"))
+    } else if mode == "@" {
+        for i in 0..st.editor.lines.len() {
+            line = st.editor.lines[i]
+            if is_symbol(line) && (wanted == "" || line.to_lowercase().contains(wanted)) {
+                out.push("${i + 1}: " + line.trim())
+            }
+            if out.len() >= 200 { break }
+        }
+    } else if mode == "!" {
+        for entry in st.lsp.diags {
+            parts = entry.split("¦")
+            if parts.len() >= 4 && (wanted == "" || parts[3].to_lowercase().contains(wanted)) { out.push(parts[0] + ": " + parts[3]) }
+        }
+    } else if mode == "=" {
+        for path in st.tabs {
+            if wanted == "" || path.to_lowercase().contains(wanted) { out.push(relative(st, path)) }
+        }
+    } else if mode == ">" {
+        out = fuzzy(st.palette_all, rest, true)
+    } else {
+        out = fuzzy(st.palette_all, text, false)
+    }
+    st.palette_items = out
+}
+
+/// A busca de texto, pedida quando a digitação para.
+pub func void grep(mut st: AppState) {
+    st.ux.grep_pending = false
+    query = st.palette.text.slice(1, st.palette.text.byte_len()).trim()
+    raw = shell.capture("rg", ["--line-number", "--no-heading", "--max-count", "20", "--smart-case", "--fixed-strings", "--max-columns", "200", "-g", "!node_modules", "-g", "!target", "-g", "!dist", "--", query, st.workspace], 8000)
+    mut out: Vec<string> = []
+    for line in util.lines_of(raw) {
+        if line == "" { continue }
+        out.push(relative(st, line))
+        if out.len() >= 200 { break }
+    }
+    if out.len() == 0 { out.push(i18n.t(st.pt, "no matches", "nada encontrado")) }
+    st.palette_items = out
+    st.palette_sel = 0
+}
+
+func string relative(st: AppState, path: string) {
+    head = st.workspace + "\\"
+    return util.starts_with(path, head) ? path.slice(head.byte_len(), path.byte_len()) : path
+}
+
+func string absolute(st: AppState, path: string) {
+    if path.byte_len() > 2 && path.byte_at(1) == 58 { return path }
+    return st.workspace + "\\" + path
+}
+
+/// Arquivo e linha (a partir de 0; -1 = sem linha) do item `index`.
+pub func Target target(st: AppState, index: int) {
+    none_found = Target { path: "", line: -1 }
+    if index < 0 || index >= st.palette_items.len() { return none_found }
+    item = st.palette_items[index]
+    mode = st.palette.text == "" ? "" : st.palette.text.slice(0, 1)
+    if mode == "@" || mode == "!" {
+        a = util.find_sub(item, ":")
+        if a < 0 { return none_found }
+        return Target { path: st.editor.path, line: util.to_int(item.slice(0, a)) - 1 }
+    }
+    if mode == "#" {
+        a = util.find_sub(item, ":")
+        if a < 0 { return none_found }
+        b = util.find_sub_from(item, ":", a + 1)
+        if b < 0 { return none_found }
+        return Target { path: absolute(st, item.slice(0, a)), line: util.to_int(item.slice(a + 1, b)) - 1 }
+    }
+    if mode == ">" || mode == ":" || mode == "/" { return none_found }
+    path = absolute(st, item)
+    return is_file(path) ? Target { path: path, line: -1 } : none_found
+}
+
+pub func int list_width(width: int) {
+    return width >= 90 ? width * 45 / 100 : width - 2
+}
+
+func void put(term: Terminal, row: int, col: int, text: string, fg: int, bg: int, flags: int) {
+    _ = term.cursor_to(row, col)
+    _ = term.styled(text, fg, bg, flags)
+}
+
+func void frame(term: Terminal, col: int, row: int, width: int, rows: int, title: string, color: int) {
+    mut top = "╭─" + util.clip_ascii(title, width - 4)
+    for _i in util.width_of(top)..width - 1 { top = top + "─" }
+    put(term, row, col, top + "╮", color, -1, 0)
+    mut bottom = "╰"
+    for _i in 0..width - 2 { bottom = bottom + "─" }
+    for i in 1..rows + 1 {
+        put(term, row + i, col, "│", color, -1, 0)
+        put(term, row + i, col + width - 1, "│", color, -1, 0)
+    }
+    put(term, row + rows + 1, col, bottom + "╯", color, -1, 0)
+}
+
+/// Lê (uma vez por arquivo) as linhas que a prévia mostra.
+func void load_preview(mut st: AppState, found: Target, rows: int) {
+    if found.path != st.ux.preview_path {
+        st.ux.preview_path = found.path
+        mut lines: Vec<string> = []
+        if found.path == st.editor.path {
+            for line in st.editor.lines { lines.push(line) }
+        } else if found.path != "" {
+            blob = read(found.path)
+            if blob.byte_len() < 200000 { lines = util.lines_of(blob) }
+        }
+        st.ux.preview = lines
+    }
+    st.ux.preview_hit = found.line
+    st.ux.preview_top = found.line < 0 ? 0 : util.bound(found.line - rows / 2, 0, max(st.ux.preview.len() - rows, 0))
+}
+
+pub func void draw(term: Terminal, mut st: AppState, lay: layout.Layout) {
+    p = theme.Palette::grok()
+    at_box = layout.palette_box(lay.w)
+    rows = layout.palette_rows(lay.h)
+    x = at_box.col
+    inner = at_box.width - 2
+    list = list_width(at_box.width)
+    frame(term, x, at_box.row - 1, at_box.width, rows + 2, i18n.t(st.pt, " find · Tab changes source · Enter opens · Esc ", " buscar · Tab troca a fonte · Enter abre · Esc "), p.accent)
+    put(term, at_box.row, x + 1, " ⌕ ", p.accent, -1, 1)
+    hint = i18n.t(st.pt, "file · #text · @symbol · =tabs · !problems · >command · :line", "arquivo · #texto · @símbolo · =abas · !problemas · >comando · :linha")
+    if st.palette.text == "" { put(term, at_box.row, x + 4, util.pad_right(util.clip_ascii(hint, inner - 3), inner - 3), p.muted, -1, 2) }
+    else { put(term, at_box.row, x + 4, util.pad_right(field.visible(st.palette, inner - 3), inner - 3), p.text, -1, 0) }
+    mut rule = ""
+    for _i in 0..inner { rule = rule + "─" }
+    put(term, at_box.row + 1, x + 1, rule, p.border, -1, 0)
+    preview = list < inner
+    if preview { load_preview(st, target(st, st.palette_sel), rows) }
+    first = util.bound(st.palette_sel - rows + 1, 0, 100000)
+    for i in 0..rows {
+        at = first + i
+        row = at_box.row + 2 + i
+        text = at < st.palette_items.len() ? (at == st.palette_sel ? "❯ " : "  ") + st.palette_items[at].replace("\t", " ") : ""
+        chosen = at == st.palette_sel && text != ""
+        put(term, row, x + 1, util.pad_right(text, list), chosen ? p.accent : p.text, chosen ? SELECT : -1, chosen ? 1 : 0)
+        if !preview { continue }
+        put(term, row, x + 1 + list, "│", p.border, -1, 0)
+        width = inner - list - 1
+        n = st.ux.preview_top + i
+        if n >= st.ux.preview.len() {
+            put(term, row, x + 2 + list, util.pad_right("", width), p.text, -1, 0)
+            continue
+        }
+        bg = n == st.ux.preview_hit ? HIT : -1
+        number = util.pad_right("", 4 - "${n + 1}".byte_len()) + "${n + 1} "
+        put(term, row, x + 2 + list, number, p.muted, bg, 0)
+        line = st.ux.preview[n].replace("\t", "    ").replace("\r", "")
+        shown = line.slice(0, util.byte_of_col(line, width - 6))
+        highlight.paint_line(term, shown, highlight.lang_from_path(st.ux.preview_path), bg)
+        used = util.width_of(shown) + 5
+        if used < width { _ = term.styled(util.pad_right("", width - used), p.text, bg, 0) }
+    }
+}
+
+// ── Sugestões junto ao cursor ──
+
+class Spot {
+    col: int
+    row: int
+    width: int
+    rows: int
+    first: int
+}
+
+func string part(item: string, index: int) {
+    parts = item.split("¦")
+    return index < parts.len() ? parts[index] : ""
+}
+
+/// A letra e a cor do tipo da sugestão.
+func string badge(kind: string) {
+    if kind == "func" || kind == "method" || kind == "new" { return "ƒ" }
+    if kind == "field" || kind == "prop" { return "◆" }
+    if kind == "var" || kind == "const" { return "ν" }
+    if kind == "class" || kind == "struct" || kind == "iface" { return "□" }
+    if kind == "enum" || kind == "variant" { return "∷" }
+    if kind == "module" { return "▣" }
+    if kind == "keyword" || kind == "snippet" { return "κ" }
+    return "·"
+}
+
+func int badge_color(kind: string) {
+    if kind == "func" || kind == "method" || kind == "new" { return BLUE }
+    if kind == "class" || kind == "struct" || kind == "enum" { return YELLOW }
+    return GREEN
+}
+
+func Spot spot(st: AppState, lay: layout.Layout) {
+    buf = st.editor
+    line = buf.lines[buf.cursor_row].replace("\t", " ")
+    x = util.width_of(line.slice(0, buf.cursor_col)) - buf.scroll_col - util.width_of(st.lsp.complete_prefix)
+    y = buf.cursor_row - buf.scroll_row
+    mut width = 30
+    for item in st.lsp.completions { width = max(width, util.width_of(lsp_session.label_of(item)) + 14) }
+    width = util.bound(width, 30, min(56, lay.w - 4))
+    rows = min(st.lsp.completions.len(), 8)
+    col = util.bound(lay.center_x + layout.GUTTER + x - 4, 1, max(lay.w - width - 1, 1))
+    mut row = layout.ROW_BODY + y + 1
+    // Sem espaço embaixo, abre para cima (a assinatura ocupa duas linhas).
+    if row + rows + 4 > lay.h - 1 { row = max(layout.ROW_BODY + y - rows - 4, 1) }
+    return Spot { col: col, row: row, width: width, rows: rows, first: util.bound(st.lsp.complete_sel - rows + 1, 0, 100000) }
+}
+
+pub func void draw_completion(term: Terminal, st: AppState, lay: layout.Layout) {
+    p = theme.Palette::grok()
+    s = spot(st, lay)
+    total = st.lsp.completions.len()
+    selected = st.lsp.completions[util.bound(st.lsp.complete_sel, 0, total - 1)]
+    detail = part(selected, 2)
+    height = detail == "" ? s.rows : s.rows + 2
+    frame(term, s.col, s.row, s.width + 2, height, " ${st.lsp.complete_sel + 1}/${total} ", p.accent)
+    for i in 0..s.rows {
+        at = s.first + i
+        item = st.lsp.completions[at]
+        kind = part(item, 1)
+        chosen = at == st.lsp.complete_sel
+        bg = chosen ? SELECT : -1
+        row = s.row + 1 + i
+        room = s.width - 12
+        name = lsp_session.label_of(item)
+        put(term, row, s.col + 1, " " + badge(kind) + " ", badge_color(kind), bg, 1)
+        put(term, row, s.col + 4, util.pad_right(name.slice(0, util.byte_of_col(name, room)), room), chosen ? p.accent : p.text, bg, chosen ? 1 : 0)
+        put(term, row, s.col + 4 + room, util.pad_right(" " + kind, 9), p.muted, bg, 0)
+    }
+    if detail == "" { return }
+    mut rule = ""
+    for _i in 0..s.width { rule = rule + "─" }
+    put(term, s.row + 1 + s.rows, s.col + 1, rule, p.border, -1, 0)
+    put(term, s.row + 2 + s.rows, s.col + 1, util.pad_right(" " + detail.slice(0, util.byte_of_col(detail, s.width - 2)), s.width), p.text, -1, 2)
+}
+
+/// A sugestão sob o clique, ou -1.
+pub func int completion_at(st: AppState, lay: layout.Layout, row: int, col: int) {
+    s = spot(st, lay)
+    at = row - s.row - 1
+    if at < 0 || at >= s.rows || col <= s.col || col > s.col + s.width { return -1 }
+    return s.first + at
+}
+
+// ── Diagnósticos ──
+
+func int diag_index(st: AppState, row: int) {
+    if st.lsp.diags.len() == 0 { return -1 }
+    head = "${row + 1}¦"
+    for i in 0..st.lsp.diags.len() {
+        if util.starts_with(st.lsp.diags[i], head) { return i }
+    }
+    return -1
+}
+
+pub func string diag_at(st: AppState, row: int) {
+    i = diag_index(st, row)
+    if i < 0 { return "" }
+    parts = st.lsp.diags[i].split("¦")
+    return parts.len() >= 4 ? parts[3] : ""
+}
+
+/// Cor pela gravidade, ou -1 quando a linha está limpa.
+pub func int diag_color(st: AppState, row: int) {
+    i = diag_index(st, row)
+    if i < 0 { return -1 }
+    parts = st.lsp.diags[i].split("¦")
+    level = parts.len() >= 4 ? util.to_int(parts[2]) : 3
+    return level <= 1 ? RED : (level == 2 ? YELLOW : BLUE)
+}

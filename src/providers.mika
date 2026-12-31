@@ -1,0 +1,101 @@
+// Catálogo de providers (config/providers.json) para Settings / Chat.
+import util from "./util.mika"
+import { read } from @fs
+
+pub class ProviderCatalog {
+    ids: Vec<string>
+    labels: Vec<string>
+    models_csv: Vec<string>
+}
+
+func string json_value_quoted(line: string) {
+    colon = util.find_sub(line, ":")
+    if colon < 0 { return "" }
+    rest = line.slice(colon + 1, line.byte_len()).trim()
+    if !util.starts_with(rest, "\"") { return "" }
+    body = rest.slice(1, rest.byte_len())
+    end = util.find_sub(body, "\"")
+    if end <= 0 { return "" }
+    return body.slice(0, end)
+}
+
+pub func ProviderCatalog load() {
+    mut ids: Vec<string> = []
+    mut labels: Vec<string> = []
+    mut models_csv: Vec<string> = []
+    raw = read("config/providers.json")
+    if raw == "" {
+        ids.push("grok_build")
+        labels.push("Grok Build")
+        models_csv.push("grok-4.7-high,composer-2.5")
+        return ProviderCatalog { ids: ids, labels: labels, models_csv: models_csv }
+    }
+    mut cur_id = ""
+    mut cur_label = ""
+    mut cur_models = ""
+    mut in_models = false
+    for line in util.lines_of(raw) {
+        mut t = line.trim()
+        if t.contains("\"id\"") {
+            v = json_value_quoted(t)
+            if v != "" { cur_id = v }
+        }
+        if t.contains("\"label\"") {
+            v = json_value_quoted(t)
+            if v != "" && v != "label" { cur_label = v }
+        }
+        // O array pode vir numa linha só ou em várias.
+        if t.contains("\"models\"") && t.contains("[") {
+            in_models = true
+            cur_models = ""
+            t = t.slice(util.find_sub(t, "[") + 1, t.byte_len())
+        }
+        if in_models {
+            close = util.find_sub(t, "]")
+            body = close < 0 ? t : t.slice(0, close)
+            parts = body.replace(",", "\n").replace("\"", "")
+            for part in util.lines_of(parts) {
+                v = part.trim()
+                if v != "" { cur_models = cur_models == "" ? v : cur_models + "," + v }
+            }
+            if close >= 0 {
+                in_models = false
+                if cur_id != "" {
+                    ids.push(cur_id)
+                    labels.push(cur_label == "" ? cur_id : cur_label)
+                    models_csv.push(cur_models == "" ? "default" : cur_models)
+                    cur_id = ""
+                    cur_label = ""
+                    cur_models = ""
+                }
+            }
+        }
+    }
+    if ids.len() == 0 {
+        ids.push("opencode")
+        labels.push("OpenCode")
+        models_csv.push("jev-1.16")
+    }
+    return ProviderCatalog { ids: ids, labels: labels, models_csv: models_csv }
+}
+
+pub func Vec<string> models_for(catalog: ProviderCatalog, index: int) {
+    empty: Vec<string> = []
+    if index < 0 || index >= catalog.models_csv.len() { return empty }
+    raw = catalog.models_csv[index]
+    mut out: Vec<string> = []
+    parts = util.split_comma(raw)
+    for i in 0..parts.len() {
+        p = parts[i].trim()
+        if p != "" { out.push(p) }
+    }
+    if out.len() == 0 { out.push("default") }
+    return out
+}
+
+pub func int clamp_index(value: int, len: int) {
+    if len <= 0 { return 0 }
+    if value < 0 { return 0 }
+    if value >= len { return len - 1 }
+    return value
+}

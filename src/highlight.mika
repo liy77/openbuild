@@ -1,0 +1,103 @@
+import { Terminal } from @terminal
+import grok_theme from "./grok_theme.mika"
+import tui from "./tui.mika"
+import util from "./util.mika"
+
+func bool is_keyword(word: string, lang: string) {
+    mut words = " function const let var import export from return if else for while class new async await true false null "
+    if lang == "mika" || lang == "crs" {
+        words = " func class import from return if else while for match mut pub const true false macro test guard auto break continue static enum in "
+    } else if lang == "rs" {
+        words = " fn let mut pub use struct enum impl trait match if else for while loop return mod const static async await move ref self Self true false where unsafe crate super in as break continue "
+    } else if lang == "py" {
+        words = " def class import from return if elif else for while in not and or is None True False with as try except finally raise lambda yield pass break continue async await "
+    } else if lang == "go" {
+        words = " func package import return if else for range switch case type struct interface map chan go defer var const nil true false break continue "
+    } else if lang == "json" || lang == "md" || lang == "plain" {
+        words = " true false null "
+    }
+    return words.contains(" " + word + " ")
+}
+
+pub func string lang_from_path(path: string) {
+    ext = util.extension(util.file_name(path))
+    if ext == "mika" || ext == "crs" { return "mika" }
+    if ext == "rs" { return "rs" }
+    if ext == "ts" || ext == "tsx" { return "ts" }
+    if ext == "js" || ext == "jsx" || ext == "mjs" { return "js" }
+    if ext == "json" { return "json" }
+    if ext == "toml" { return "toml" }
+    if ext == "md" || ext == "mdx" { return "md" }
+    if ext == "py" || ext == "pyi" { return "py" }
+    if ext == "go" { return "go" }
+    if ext == "yaml" || ext == "yml" { return "yaml" }
+    if ext == "cs" { return "cs" }
+    if ext == "c" || ext == "cpp" || ext == "h" || ext == "hpp" { return "cpp" }
+    if ext == "lua" { return "lua" }
+    if ext == "ps1" { return "ps1" }
+    if ext == "sh" { return "sh" }
+    return "plain"
+}
+
+func bool hash_comments(lang: string) {
+    return lang == "py" || lang == "toml" || lang == "yaml" || lang == "ps1" || lang == "sh"
+}
+
+/// Pinta o código a partir do cursor do terminal, sobre o fundo `bg`.
+pub func void paint_line(term: Terminal, line: string, lang: string, bg: int) {
+    n = line.byte_len()
+    mut i = 0
+    mut plain = 0
+    while i < n {
+        b = line.byte_at(i)
+        mut end = i
+        mut fg = 0
+        mut flags = 0
+        if (b == 47 && i + 1 < n && line.byte_at(i + 1) == 47) || (b == 35 && hash_comments(lang)) {
+            end = n
+            fg = grok_theme.comment_fg()
+            flags = 2
+        } else if b == 34 || (b == 39 && lang != "rs" && lang != "md" && lang != "plain") || b == 96 {
+            mut j = i + 1
+            while j < n {
+                cj = line.byte_at(j)
+                if cj == 92 { j += 2; continue }
+                j += 1
+                if cj == b { break }
+            }
+            end = min(j, n)
+            fg = grok_theme.str_fg()
+        } else if b >= 48 && b <= 57 && (i == 0 || !util.is_word(line.byte_at(i - 1))) {
+            mut j = i
+            while j < n && (util.is_word(line.byte_at(j)) || line.byte_at(j) == 46) { j += 1 }
+            end = j
+            fg = grok_theme.number_fg()
+        } else if util.is_word(b) {
+            mut j = i
+            while j < n && util.is_word(line.byte_at(j)) { j += 1 }
+            end = j
+            if is_keyword(line.slice(i, j), lang) {
+                fg = grok_theme.kw_fg()
+                flags = 1
+            } else if j < n && line.byte_at(j) == 40 {
+                fg = grok_theme.fn_fg()
+            } else if b >= 65 && b <= 90 {
+                fg = grok_theme.type_fg()
+            } else {
+                end = i
+                plain = max(plain, 0)
+                i = j
+                continue
+            }
+        }
+        if end > i {
+            if i > plain { tui.styled(term, line.slice(plain, i), grok_theme.plain_fg(), bg, 0) }
+            tui.styled(term, line.slice(i, end), fg, bg, flags)
+            i = end
+            plain = end
+        } else {
+            i = util.next_boundary(line, i)
+        }
+    }
+    if n > plain { tui.styled(term, line.slice(plain, n), grok_theme.plain_fg(), bg, 0) }
+}

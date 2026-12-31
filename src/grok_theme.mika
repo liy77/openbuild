@@ -1,0 +1,28 @@
+// Cores Grok Build Dark Midnight — só códigos int (sem Style/Color no ABI nativo).
+import util from "./util.mika"
+
+func int rgb(r: int, g: int, b: int) {
+    return 16777216 + r * 65536 + g * 256 + b
+}
+
+pub func int from_hex(hex: string) {
+    mut h = hex
+    if util.starts_with(h, "#") { h = h.slice(1, h.byte_len()) }
+    if h.byte_len() != 6 { return -1 }
+    r = util.hex_byte(h, 0)
+    g = util.hex_byte(h, 2)
+    b = util.hex_byte(h, 4)
+    return rgb(r, g, b)
+}
+
+pub func int kw_fg() { return from_hex("#81A1C1") }
+pub func int str_fg() { return from_hex("#A3BE8C") }
+pub func int comment_fg() { return from_hex("#8597BC") }
+pub func int number_fg() { return from_hex("#B48EAD") }
+pub func int plain_fg() { return from_hex("#D8DEE9") }
+pub func int line_no_fg() { return from_hex("#4C566A") }
+pub func int cursor_fg() { return from_hex("#7B88A1") }
+pub func int cursor_bg() { return from_hex("#434C5E") }
+pub func int error_fg() { return from_hex("#BF616A") }
+pub func int fn_fg() { return from_hex("#88C0D0") }
+pub func int type_fg() { return from_hex("#EBCB8B") }

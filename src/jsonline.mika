@@ -1,0 +1,112 @@
+// JSON mínimo para falar com lsp-bridge (sem newlines no payload).
+import util from "./util.mika"
+
+pub func string escape(text: string) {
+    mut out = ""
+    mut from = 0
+    n = text.byte_len()
+    for i in 0..n {
+        b = text.byte_at(i)
+        mut code = ""
+        if b == 92 { code = "\\\\" }
+        else if b == 34 { code = "\\\"" }
+        else if b == 10 { code = "\\n" }
+        else if b == 13 { code = "\\r" }
+        else if b == 9 { code = "\\t" }
+        else if b < 32 { code = " " }
+        else { continue }
+        out = out + text.slice(from, i) + code
+        from = i + 1
+    }
+    return out + text.slice(from, n)
+}
+
+/// O inverso de `escape`, para o texto de uma resposta.
+pub func string unescape(text: string) {
+    mut out = ""
+    mut from = 0
+    mut i = 0
+    n = text.byte_len()
+    while i + 1 < n {
+        if text.byte_at(i) != 92 { i += 1; continue }
+        next = text.byte_at(i + 1)
+        mut piece = text.slice(i + 1, i + 2)
+        if next == 110 { piece = "\n" }
+        else if next == 116 { piece = "    " }
+        else if next == 114 { piece = "" }
+        out = out + text.slice(from, i) + piece
+        i += 2
+        from = i
+    }
+    return out + text.slice(from, n)
+}
+
+pub func string cmd_init(id: int, root: string) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"init\",\"root\":\"" + escape(root) + "\"}"
+}
+
+pub func string cmd_open(id: int, path: string) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"open\",\"path\":\"" + escape(path) + "\"}"
+}
+
+pub func string cmd_change(id: int, path: string, text: string) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"change\",\"path\":\"" + escape(path) + "\",\"text\":\"" + escape(text) + "\"}"
+}
+
+pub func string cmd_complete(id: int, path: string, line: int, character: int) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"complete\",\"path\":\"" + escape(path) + "\",\"line\":" + "${line}" + ",\"character\":" + "${character}" + "}"
+}
+
+pub func string cmd_close(id: int, path: string) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"close\",\"path\":\"" + escape(path) + "\"}"
+}
+
+pub func string cmd_hover(id: int, path: string, line: int, character: int) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"hover\",\"path\":\"" + escape(path) + "\",\"line\":" + "${line}" + ",\"character\":" + "${character}" + "}"
+}
+
+pub func string harness_ping(id: int) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"ping\"}"
+}
+
+pub func string harness_status(id: int, lang: string) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"status\",\"lang\":\"" + lang + "\"}"
+}
+
+pub func string harness_login(id: int, provider: string, lang: string) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"login\",\"lang\":\"" + lang + "\",\"provider\":\"" + escape(provider) + "\"}"
+}
+
+pub func string harness_set_key(id: int, provider: string, key: string) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"set_key\",\"provider\":\"" + escape(provider) + "\",\"key\":\"" + escape(key) + "\"}"
+}
+
+/// `messages` são objetos já montados com `message`.
+pub func string harness_chat(id: int, provider: string, model: string, workspace: string, lang: string, mode: string, messages: string) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"chat\",\"mode\":\"" + mode + "\",\"lang\":\"" + lang + "\",\"provider\":\"" + escape(provider) + "\",\"model\":\"" + escape(model)
+        + "\",\"workspace\":\"" + escape(workspace) + "\",\"messages\":[" + messages + "]}"
+}
+
+pub func string message(role: string, content: string) {
+    return "{\"role\":\"" + role + "\",\"content\":\"" + escape(content) + "\"}"
+}
+
+pub func string cmd_definition(id: int, path: string, line: int, character: int) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"definition\",\"path\":\"" + escape(path) + "\",\"line\":" + "${line}" + ",\"character\":" + "${character}" + "}"
+}
+
+pub func string cmd_status(id: int) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"status\"}"
+}
+pub func string harness_control(cmd: string, answer: string) {
+    return "{\"cmd\":\"" + cmd + "\",\"answer\":\"" + answer + "\"}"
+}
+
+pub func string harness_panel(view: string, action: string, workspace: string, lang: string) {
+    return "{\"id\":0,\"cmd\":\"panel\",\"view\":\"" + view + "\",\"action\":\"" + escape(action) + "\",\"workspace\":\"" + escape(workspace) + "\",\"lang\":\"" + lang + "\"}"
+}
+
+pub func string harness_suggest(id: int, provider: string, model: string, path: string, lang: string, prefix: string, suffix: string) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"suggest\",\"lang\":\"" + lang + "\",\"provider\":\"" + escape(provider) + "\",\"model\":\"" + escape(model)
+        + "\",\"path\":\"" + escape(path) + "\",\"prefix\":\"" + escape(prefix) + "\",\"suffix\":\"" + escape(suffix) + "\"}"
+}

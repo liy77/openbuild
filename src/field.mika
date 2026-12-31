@@ -1,0 +1,75 @@
+// Campo de texto de uma linha, usado pelo chat, pela busca e pela paleta.
+import { Key } from @terminal
+import util from "./util.mika"
+
+pub class Field {
+    text: string
+    cursor: int
+    all: bool
+}
+
+pub func Field empty() {
+    return Field { text: "", cursor: 0, all: false }
+}
+
+pub func void clear(mut f: Field) {
+    f.text = ""
+    f.cursor = 0
+    f.all = false
+}
+
+pub func void insert(mut f: Field, piece: string) {
+    if f.all { clear(f) }
+    f.text = f.text.slice(0, f.cursor) + piece + f.text.slice(f.cursor, f.text.byte_len())
+    f.cursor += piece.byte_len()
+}
+
+func void cut(mut f: Field, from: int, to: int) {
+    f.text = f.text.slice(0, from) + f.text.slice(to, f.text.byte_len())
+    f.cursor = from
+}
+
+/// Trata as teclas de edição; devolve false para as que não são dela.
+pub func bool key(mut f: Field, code: int) {
+    if code == 1 { f.all = f.text != ""; return true }
+    if f.all && (code == Key::backspace() || code == Key::delete()) { clear(f); return true }
+    f.all = false
+    n = f.text.byte_len()
+    if code == Key::left() { if f.cursor > 0 { f.cursor = util.prev_boundary(f.text, f.cursor) } }
+    else if code == Key::right() { if f.cursor < n { f.cursor = util.next_boundary(f.text, f.cursor) } }
+    else if code == Key::home() { f.cursor = 0 }
+    else if code == Key::end() { f.cursor = n }
+    else if code == Key::backspace() { if f.cursor > 0 { cut(f, util.prev_boundary(f.text, f.cursor), f.cursor) } }
+    else if code == Key::delete() { if f.cursor < n { cut(f, f.cursor, util.next_boundary(f.text, f.cursor)) } }
+    else if code == 21 { clear(f) }
+    else if code == 23 {
+        mut at = f.cursor
+        while at > 0 && f.text.byte_at(at - 1) == 32 { at -= 1 }
+        while at > 0 && f.text.byte_at(at - 1) != 32 { at -= 1 }
+        cut(f, at, f.cursor)
+    } else {
+        return false
+    }
+    return true
+}
+
+/// Primeira coluna visível para o cursor caber em `width` colunas.
+pub func int first_col(f: Field, width: int) {
+    col = util.width_of(f.text.slice(0, f.cursor))
+    return col < width ? 0 : col - width + 1
+}
+
+pub func string visible(f: Field, width: int) {
+    from = util.byte_of_col(f.text, first_col(f, width))
+    rest = f.text.slice(from, f.text.byte_len())
+    return rest.slice(0, util.byte_of_col(rest, width))
+}
+
+pub func int cursor_x(f: Field, width: int) {
+    return util.width_of(f.text.slice(0, f.cursor)) - first_col(f, width)
+}
+
+/// Põe o cursor na coluna clicada.
+pub func void click(mut f: Field, col: int, width: int) {
+    f.cursor = util.byte_of_col(f.text, first_col(f, width) + max(col, 0))
+}

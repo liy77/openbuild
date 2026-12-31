@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "note": "Override command/args per bucket. OpenBuild resolves binaries on PATH; use full paths if needed.",
+  "buckets": {
+    "mikasa": {
+      "extensions": [".mika", ".crs", ".ast"],
+      "languageId": "mikasa",
+      "command": "mikasa-lsp",
+      "args": [],
+      "env": {}
+    },
+    "rust": {
+      "extensions": [".rs"],
+      "languageId": "rust",
+      "command": "rust-analyzer",
+      "args": [],
+      "env": {}
+    },
+    "typescript": {
+      "extensions": [".ts", ".tsx", ".mts", ".cts"],
+      "languageId": "typescript",
+      "command": "typescript-language-server",
+      "args": ["--stdio"],
+      "fallback": ["npx", "-y", "typescript-language-server", "--stdio"]
+    },
+    "javascript": {
+      "extensions": [".js", ".jsx", ".mjs", ".cjs"],
+      "languageId": "javascript",
+      "command": "typescript-language-server",
+      "args": ["--stdio"],
+      "fallback": ["npx", "-y", "typescript-language-server", "--stdio"]
+    },
+    "python": {
+      "extensions": [".py", ".pyi"],
+      "languageId": "python",
+      "command": "pyright-langserver",
+      "args": ["--stdio"],
+      "fallback": ["npx", "-y", "pyright-langserver", "--stdio"]
+    },
+    "go": {
+      "extensions": [".go"],
+      "languageId": "go",
+      "command": "gopls",
+      "args": [],
+      "env": {}
+    },
+    "json": {
+      "extensions": [".json", ".jsonc"],
+      "languageId": "json",
+      "command": "vscode-json-language-server",
+      "args": ["--stdio"],
+      "fallback": ["npx", "-y", "vscode-langservers-extracted", "--stdio", "--lsp=json"]
+    },
+    "yaml": {
+      "extensions": [".yaml", ".yml"],
+      "languageId": "yaml",
+      "command": "yaml-language-server",
+      "args": ["--stdio"],
+      "fallback": ["npx", "-y", "yaml-language-server", "--stdio"]
+    },
+    "clang": {
+      "extensions": [".c", ".h", ".cpp", ".hpp", ".cc", ".cxx"],
+      "languageId": "cpp",
+      "command": "clangd",
+      "args": [],
+      "env": {}
+    },
+    "csharp": {
+      "extensions": [".cs"],
+      "languageId": "csharp",
+      "command": "csharp-ls",
+      "args": [],
+      "fallback": []
+    },
+    "lua": {
+      "extensions": [".lua"],
+      "languageId": "lua",
+      "command": "lua-language-server",
+      "args": [],
+      "env": {}
+    },
+    "markdown": {
+      "extensions": [".md", ".mdx"],
+      "languageId": "markdown",
+      "command": "marksman",
+      "args": ["server"],
+      "fallback": []
+    }
+  }
+}
