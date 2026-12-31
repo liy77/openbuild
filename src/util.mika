@@ -130,14 +130,18 @@ pub func string clip_ascii(text: string, width: int) {
     return text.slice(0, byte_of_col(text, width - 1)) + "…"
 }
 
+/// `n` espaços, dobrando em vez de somar um por vez.
+pub func string spaces(n: int) {
+    if n <= 0 { return "" }
+    mut out = "                                "
+    while out.byte_len() < n { out = out + out }
+    return out.slice(0, n)
+}
+
+/// Chamada em toda célula da tela: mede a largura uma vez só.
 pub func string pad_right(text: string, width: int) {
-    mut out = clip_ascii(text, width)
-    mut n = width_of(out)
-    while n < width {
-        out = out + " "
-        n += 1
-    }
-    return out
+    out = clip_ascii(text, width)
+    return out + spaces(width - width_of(out))
 }
 
 pub func Vec<string> split_comma(text: string) {

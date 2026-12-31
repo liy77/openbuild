@@ -244,7 +244,8 @@ pub func int search_first(st: AppState, lay: layout.Layout) {
     return util.bound(st.search_sel - (lay.rows - 4), 0, 100000)
 }
 
-func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row: int, i: int) {
+/// O que o painel do meio mostra, calculado uma vez por quadro e não por linha.
+func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row: int, i: int, chat_lines: Vec<chat.Line>, panel_lines: Vec<string>, home_lines: Vec<string>) {
     p = theme.Palette::grok()
     x = lay.center_x
     w = lay.center
@@ -268,7 +269,7 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
             }
         } else {
             visible = lay.rows - 4
-            lines = transcript(st, w - 2)
+            lines = chat_lines
             first = util.bound(lines.len() - visible - st.chat_scroll, 0, 100000)
             at = first + i - 1
             if at < lines.len() {
@@ -315,7 +316,7 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
         return
     }
     if panel_name(st.view) != "" {
-        rows = panel_rows(st)
+        rows = panel_lines
         at = st.ux.row_scroll + i
         parts = util.split_tabs(at < rows.len() ? rows[at] : "")
         kind = parts[0]
@@ -324,7 +325,7 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
         else { put(term, row, x, util.pad_right(util.clip_ascii(label, w), w), kind == "h" ? p.accent : p.muted, -1, kind == "h" ? 1 : 0) }
         return
     }
-    lines = center_lines(st)
+    lines = home_lines
     at = i
     text = at < lines.len() ? lines[at] : ""
     selected = false
@@ -529,6 +530,12 @@ pub func void draw(st: AppState, term: Terminal) {
     else { item(term, st, 3, lay.right_x, lay.right, i18n.t(st.pt, " FILES  »", " ARQUIVOS  »"), p.accent, st.focus_pane == PANE_FILES) }
 
     side = panel.rows(st)
+    mut chat_lines: Vec<chat.Line> = []
+    mut panel_lines: Vec<string> = []
+    mut home_lines: Vec<string> = []
+    if st.view == VIEW_AGENT_CHAT { chat_lines = transcript(st, lay.center - 2) }
+    else if panel_name(st.view) != "" { panel_lines = panel_rows(st) }
+    else { home_lines = center_lines(st) }
     for i in 0..lay.rows {
         row = layout.ROW_BODY + i
         if !st.left_collapsed {
@@ -546,7 +553,7 @@ pub func void draw(st: AppState, term: Terminal) {
             else { item(term, st, row, 1, lay.left, text, fg, at == st.agent_sel && st.focus_pane == PANE_AGENTS) }
             put(term, row, lay.left + 1, "│", st.ux.drag == 1 || st.hover_col == lay.left + 1 ? p.accent : p.border, -1, 0)
         }
-        draw_center_row(term, st, lay, row, i)
+        draw_center_row(term, st, lay, row, i, chat_lines, panel_lines, home_lines)
         if !st.right_collapsed {
             put(term, row, lay.right_x - 1, "│", st.ux.drag == 2 || st.hover_col == lay.right_x - 1 ? p.accent : p.border, -1, 0)
             file_row(term, st, lay, row, st.file_scroll + i)

@@ -1298,6 +1298,9 @@ func main() {
     chat_session.request_status(st.harness)
     chat_session.panel(st.harness, "startup", "", ws)
     _ = term.enable_mouse()
+    // Eventos já na fila são tratados antes de desenhar de novo (roda, setas).
+    mut queued = -8
+    mut drawn_at = 0
     while !st.quit {
         if st.dirty_refresh { data.refresh_all(st) }
         data.lsp_tick(st)
@@ -1311,9 +1314,12 @@ func main() {
         st.ux.screen_h = term.height()
         st.body_rows = util.bound(lay.rows, 1, 1000)
         st.edit_width = util.bound(lay.center - layout.GUTTER, 10, 1000)
-        _ = term.begin_frame()
-        render.draw(st, term)
-        _ = term.end_frame()
+        if queued == -8 || now_ms() - drawn_at >= 50 {
+            _ = term.begin_frame()
+            render.draw(st, term)
+            _ = term.end_frame()
+            drawn_at = now_ms()
+        }
         mut wait = st.thinking ? 120 : 600
         if render.panel_name(st.view) != "" { wait = 150 }
         if st.ux.point_pending { wait = 350 }
@@ -1321,7 +1327,9 @@ func main() {
         if st.lsp.pending || st.ux.grep_pending { wait = 120 }
         else if st.ux.ghost_pending { wait = 500 }
         if st.harness.ghost_waiting { wait = 80 }
-        key = term.read_key(wait)
+        mut key = queued
+        queued = -8
+        if key == -8 { key = term.read_key(wait) }
         if key == -8 && st.lsp.pending { complete(st) }
         else if key == -8 && st.ux.ghost_pending { ask_ghost(st) }
         if key == -8 && st.ux.grep_pending { finder.grep(st) }
@@ -1356,6 +1364,7 @@ func main() {
         }
         else if key >= MOUSE { handle_mouse(st, lay, key) }
         else if key >= 0 { handle_key(st, key) }
+        if key >= 0 && !st.quit { queued = term.read_key(1) }
     }
     _ = term.disable_mouse()
     lsp_session.stop(st.lsp)
