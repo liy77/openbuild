@@ -76,13 +76,13 @@ func void editor_rows(term: Terminal, st: AppState, lay: layout.Layout) {
         index = top_line + i
         mark = index < marks ? finder.diag_color(st, index) : -1
         thumb = i >= top && i < thumb_end
-        mut key = shape + ".${i}.${index}"
+        mut key = shape + ".${index}"
         if thumb { key = key + "t" }
         if index == cursor { key = key + "c" }
         if mark >= 0 { key = key + "m${mark}" }
         if index >= first_picked && index <= last_picked { key = key + "s" + picked }
         if index < count { key = key + "|" + st.editor.lines[index] }
-        if term.reuse(key) == 0 {
+        if term.reuse_at(key, layout.ROW_BODY + i) == 0 {
             bg = index == cursor ? LINE_BG : -1
             paint_editor_row(term, st, lay, layout.ROW_BODY + i, index, bg, mark, thumb)
             _ = term.keep()
