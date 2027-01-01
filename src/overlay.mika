@@ -46,6 +46,10 @@ pub class Overlay {
     colored: highlight.Cache
     /// O mesmo para a prévia e o visualizador.
     peek: highlight.Cache
+    /// O Sixel de cada pose já montada.
+    art_keys: Vec<string>
+    art_data: Vec<string>
+    sixel: bool
     hub: hubstate.Hub
     /// O tema escolhido e o último mandado ao terminal.
     picked: int

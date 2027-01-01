@@ -100,12 +100,12 @@ pub func Vec<Entry> entries(st: AppState) {
     mine = util.index_of(st.catalog.ids, bot.provider)
     provider = mine < 0 ? i18n.t(pt, "the one on the left", "o escolhido à esquerda") : st.catalog.labels[mine]
     model = bot.model == "" ? i18n.t(pt, "default", "padrão") : bot.model
-    sprites = [i18n.t(pt, "robot", "robô"), i18n.t(pt, "ghost", "fantasma"), i18n.t(pt, "cat", "gato"), i18n.t(pt, "dog", "cachorro"), i18n.t(pt, "owl", "coruja"), i18n.t(pt, "alien", "alienígena"), i18n.t(pt, "happy robot", "robô feliz"), i18n.t(pt, "fish", "peixe")]
+    sprites = [i18n.t(pt, "circle", "círculo"), i18n.t(pt, "square", "quadrado"), i18n.t(pt, "drop", "gota"), i18n.t(pt, "triangle", "triângulo"), i18n.t(pt, "hexagon", "hexágono"), i18n.t(pt, "ghost", "fantasminha"), i18n.t(pt, "capsule", "cápsula"), i18n.t(pt, "cat", "gatinho")]
     out.push(Entry { key: "name", label: i18n.t(pt, "Name         ", "Nome         ") + bot.name })
     out.push(Entry { key: "job", label: i18n.t(pt, "Instructions ", "Instruções   ") + bot.job })
     out.push(Entry { key: "provider", label: i18n.t(pt, "Provider     ", "Provedor     ") + "‹ " + provider + " ›" })
     out.push(Entry { key: "model", label: i18n.t(pt, "Model        ", "Modelo       ") + "‹ " + model + " ›" })
-    out.push(Entry { key: "sprite", label: i18n.t(pt, "Icon         ‹ ", "Ícone        ‹ ") + sprites[bot.sprite % pixels.BOTS] + " ›" })
+    out.push(Entry { key: "sprite", label: i18n.t(pt, "Shape        ‹ ", "Forma        ‹ ") + sprites[bot.sprite % pixels.BOTS] + " ›" })
     out.push(Entry { key: "color", label: i18n.t(pt, "Color        ", "Cor          ") + "‹ ■■ ${bot.color % pixels.COLORS + 1}/${pixels.COLORS} ›" })
     out.push(Entry { key: "use", label: i18n.t(pt, "▶ Chat with this bot", "▶ Conversar com este bot") })
     out.push(Entry { key: "delete", label: i18n.t(pt, "✗ Delete bot", "✗ Apagar bot") })

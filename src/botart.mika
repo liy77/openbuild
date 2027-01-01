@@ -1,0 +1,126 @@
+// Os bots desenhados por código e enviados como Sixel: 20 por 20 pontos são 2
+// colunas por 1 linha (a célula virtual do Sixel tem 10 por 20). Sem suporte,
+// fica o glifo de pixels.mika.
+import { env } from @std
+
+/// O Windows Terminal desenha Sixel; `OPENBUILD_SIXEL` liga (1) ou desliga (0).
+pub func bool supported() {
+    forced = env("OPENBUILD_SIXEL")
+    if forced != "" { return forced == "1" }
+    return env("WT_SESSION") != ""
+}
+
+/// A pose no instante `t`: 0 aberto, 1 piscando, 2 e 3 olhando de lado, 4 pulando.
+pub func int pose(t: int, seed: int, working: bool) {
+    if working { return (t / 240) % 2 == 0 ? 0 : 4 }
+    step = (t / 600 + seed * 3) % 9
+    if step == 0 { return 1 }
+    if step == 4 { return 2 }
+    if step == 6 { return 3 }
+    return 0
+}
+
+// `dx` e `dy` vão de -19 a 19 a partir do centro.
+func bool body(shape: int, dx: int, dy: int) {
+    ax = dx < 0 ? -dx : dx
+    ay = dy < 0 ? -dy : dy
+    if shape == 0 { return dx * dx + dy * dy <= 300 }
+    if shape == 1 {
+        cx = ax > 9 ? ax - 9 : 0
+        cy = ay > 8 ? ay - 8 : 0
+        return ax <= 17 && ay <= 16 && cx * cx + cy * cy <= 70
+    }
+    if shape == 2 {
+        if dy >= 3 { return dx * dx + (dy - 3) * (dy - 3) <= 200 }
+        return dy >= -17 && ax * 20 <= (dy + 18) * 14
+    }
+    if shape == 3 { return dy >= -16 && dy <= 15 && ax <= (dy + 21) / 2 }
+    if shape == 4 { return ay <= 16 && ax <= 19 - ay / 2 }
+    if shape == 5 {
+        if dy < 0 { return dx * dx + dy * dy <= 270 }
+        return ax <= 16 && dy <= 15 && (dy <= 10 || ((dx + 20) / 6) % 2 == 0)
+    }
+    if shape == 6 {
+        cx = ax > 5 ? ax - 5 : 0
+        return cx * cx + dy * dy <= 190
+    }
+    if dx * dx + (dy - 2) * (dy - 2) <= 240 { return true }
+    from = ax > 10 ? ax - 10 : 10 - ax
+    return dy >= -17 && dy <= -6 && from * 2 <= dy + 18
+}
+
+func bool eye(pose: int, dx: int, dy: int) {
+    mut x = dx
+    if pose == 2 { x += 3 }
+    if pose == 3 { x -= 3 }
+    ax = x < 0 ? -x : x
+    side = ax > 6 ? ax - 6 : 6 - ax
+    ey = dy < 0 ? -dy : dy
+    if pose == 1 { return side <= 3 && ey <= 1 }
+    return side <= 2 && ey <= 4
+}
+
+/// 0 fundo, 1 corpo, 2 olho. `size` é o lado da imagem em pontos.
+func int dot(shape: int, pose: int, x: int, y: int, size: int) {
+    dx = ((2 * x + 1) * 20) / size - 20
+    mut dy = ((2 * y + 1) * 20) / size - 20
+    dy += pose == 4 ? 3 : -1
+    if !body(shape % 8, dx, dy) { return 0 }
+    return eye(pose, dx, dy) ? 2 : 1
+}
+
+func string register(index: int, rgb: int) {
+    return "#${index};2;${(rgb / 65536) * 100 / 255};${((rgb / 256) % 256) * 100 / 255};${(rgb % 256) * 100 / 255}"
+}
+
+/// A sequência Sixel do bot; `color` e `back` são 0xRRGGBB.
+pub func string sixel(shape: int, pose: int, color: int, back: int, size: int) {
+    chars = "?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    mut out = "\x1bP0;0;0q\"1;1;${size};${size}" + register(0, back) + register(1, color) + register(2, 1118494)
+    mut top = 0
+    while top < size {
+        mut dots: Vec<int> = []
+        for y in 0..6 {
+            for x in 0..size { dots.push(top + y < size ? dot(shape, pose, x, top + y, size) : -1) }
+        }
+        for c in 0..3 {
+            out = out + "#${c}"
+            mut bit = 0
+            for x in 0..size {
+                mut mask = 0
+                mut weight = 1
+                for y in 0..6 {
+                    if dots[y * size + x] == c { mask += weight }
+                    weight *= 2
+                }
+                out = out + chars.slice(mask, mask + 1)
+            }
+            if c < 2 { out = out + "$" }
+        }
+        top += 6
+        if top < size { out = out + "-" }
+    }
+    return out + "\x1b\\"
+}
+
+/// Põe a imagem na célula (linha e coluna como em `cursor_to`) sem mover o cursor.
+pub func void show(row: int, col: int, data: string) {
+    print("\x1b7\x1b[${row};${col}H" + data + "\x1b8")
+}
+
+test "a bot is drawn with body and eyes" {
+    for shape in 0..8 {
+        mut seen = 0
+        mut eyes = 0
+        for y in 0..20 {
+            for x in 0..20 {
+                kind = dot(shape, 0, x, y, 20)
+                if kind == 1 { seen += 1 }
+                if kind == 2 { eyes += 1 }
+            }
+        }
+        assert seen > 80 && eyes >= 8, "shape ${shape}: ${seen} ${eyes}"
+    }
+    assert pose(0, 0, false) == 1
+    assert sixel(0, 0, 255, 0, 20).ends_with("\x1b\\")
+}

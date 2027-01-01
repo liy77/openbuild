@@ -16,6 +16,7 @@ import finder from "./finder.mika"
 import data from "./data.mika"
 import motion from "./motion.mika"
 import pixels from "./pixels.mika"
+import botart from "./botart.mika"
 import hub from "./hub.mika"
 import hubstate from "./hubstate.mika"
 import {
@@ -266,13 +267,63 @@ pub func int scene_rows(st: AppState) {
     return room < 6 || st.edit_width < 30 ? 0 : min(room, 10) + 1
 }
 
+/// Imagem só sobre um fundo conhecido: o tema "terminal" não diz qual é o dele.
+func bool drawn(st: AppState) {
+    return st.ux.sixel && theme.Palette::current().bg >= 0
+}
+
+func void bot_image(mut st: AppState, row: int, col: int, index: int, back: int, size: int) {
+    bot = st.ux.hub.bots[index]
+    busy = st.thinking && bot.id == st.ux.hub.bot
+    pose = botart.pose(now_ms(), index, busy)
+    color = pixels.tint(bot.color) - 16777216
+    key = "${bot.sprite}.${pose}.${color}.${back}.${size}"
+    mut at = util.index_of(st.ux.art_keys, key)
+    if at < 0 {
+        if st.ux.art_keys.len() >= 160 {
+            st.ux.art_keys = []
+            st.ux.art_data = []
+        }
+        st.ux.art_keys.push(key)
+        st.ux.art_data.push(botart.sixel(bot.sprite, pose, color, back - 16777216, size))
+        at = st.ux.art_keys.len() - 1
+    }
+    botart.show(row, col, st.ux.art_data[at])
+}
+
+/// As imagens dos bots, depois do quadro. O que cobre a célula as apaga.
+pub func void bot_images(mut st: AppState, term: Terminal) {
+    if !drawn(st) || st.palette_open { return }
+    lay = layout.of(term.width(), term.height(), st.left_collapsed, st.right_collapsed, st.ux.left_w, st.ux.right_w)
+    p = theme.Palette::current()
+    _ = term.flush()
+    if st.ux.hub.studio != "" && st.ux.hub.studio != "add" {
+        at = hubstate.bot_at(st.ux.hub, st.ux.hub.studio)
+        if at >= 0 { bot_image(st, layout.ROW_BODY + 1, lay.center_x + 2, at, p.bg, 40) }
+    }
+    if st.left_collapsed || lay.left < 12 { return }
+    side = panel.rows(st)
+    for i in 0..lay.rows {
+        at = st.agent_scroll + i
+        if at >= side.len() { break }
+        if side[at].kind != "bot" { continue }
+        row = layout.ROW_BODY + i
+        mut back = p.bg
+        if at == st.agent_sel && st.focus_pane == PANE_AGENTS { back = p.select }
+        if hovered(st, row, 1, lay.left) { back = p.hover }
+        bot_image(st, row, 2, side[at].index, back, 20)
+    }
+}
+
 /// O glifo do bot; trabalhando, ele troca de desenho e pisca a cor.
 func void face(term: Terminal, st: AppState, row: int, col: int, index: int, bg: int, working: bool) {
     if index < 0 || index >= st.ux.hub.bots.len() { return }
     bot = st.ux.hub.bots[index]
     frame = working ? now_ms() / 240 : 0
     _ = term.cursor_to(row, col)
-    _ = term.styled(pixels.glyph(bot.sprite, st.nerd, frame), pixels.tint(bot.color), bg, frame % 2 == 1 ? 1 : 0)
+    // Com imagem, a célula fica vazia e bot_images desenha por cima.
+    mark = drawn(st) ? "  " : pixels.glyph(bot.sprite, st.nerd, frame)
+    _ = term.styled(mark, pixels.tint(bot.color), bg, frame % 2 == 1 ? 1 : 0)
 }
 
 /// A cena do carregamento na tela inicial; parada depois de pronto.
@@ -306,7 +357,7 @@ func void draw_studio(term: Terminal, st: AppState, lay: layout.Layout) {
     bot = st.ux.hub.bots[at]
     put(term, layout.ROW_BODY, x, util.pad_right(util.clip_ascii(" " + bot.name + i18n.t(st.pt, "   ↑↓ choose · ←→ change · Enter edit · Esc close", "   ↑↓ escolher · ←→ mudar · Enter editar · Esc fechar"), w), w), p.banner_fg, p.banner_bg, 1)
     top = studio_top(lay)
-    face(term, st, layout.ROW_BODY + 2, x + 2, at, -1, false)
+    if !drawn(st) { face(term, st, layout.ROW_BODY + 2, x + 2, at, -1, false) }
     list = hub.entries(st)
     for i in 0..list.len() {
         row = layout.ROW_BODY + top + i
