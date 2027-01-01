@@ -22,11 +22,14 @@ pub func string cwd() {
     return d
 }
 
-/// O `tsx` instalado no pacote em `root`.
-pub func string tsx(root: string) {
-    if root == "" { return "tsx" }
-    if windows() { return root + "\\node_modules\\.bin\\tsx.cmd" }
-    return root + "/node_modules/.bin/tsx"
+/// Roda um script TypeScript com o `tsx` do pacote em `root`. No Windows chama o
+/// `node` direto: um `.cmd` passaria pelo cmd.exe e pelo AutoRun do usuário.
+pub func int spawn_script(root: string, argv: Vec<string>, dir: string) {
+    if root == "" { return spawn("tsx", argv, dir) }
+    if !windows() { return spawn(root + "/node_modules/.bin/tsx", argv, dir) }
+    mut all: Vec<string> = [root + "\\node_modules\\tsx\\dist\\cli.mjs"]
+    for a in argv { all.push(a) }
+    return spawn("node", all, dir)
 }
 
 /// `proc_spawn` que devolve -1 quando o programa não existe, em vez de

@@ -38,6 +38,11 @@ import settings from "./settings.mika"
 import providers from "./providers.mika"
 import motion from "./motion.mika"
 import jsonline from "./jsonline.mika"
+import hub from "./hub.mika"
+import hubstate from "./hubstate.mika"
+import space from "./space.mika"
+import theme from "./theme.mika"
+import highlight from "./highlight.mika"
 
 const MOUSE: int = 33554432
 const SHIFT: int = 2097152
@@ -67,6 +72,7 @@ func Vec<string> none() {
 }
 
 func void set_view(mut st: AppState, view: int) {
+    hub.close_studio(st)
     gallery.close(st.ux.media)
     st.view = view
     st.palette_open = false
@@ -145,6 +151,38 @@ func void set_language(mut st: AppState, pt: bool) {
     st.message = i18n.t(pt, "Language: English", "Idioma: Português")
 }
 
+/// Aplica e guarda um tema.
+func void set_theme(mut st: AppState, chosen: int) {
+    st.ux.picked = ((chosen % theme.THEMES) + theme.THEMES) % theme.THEMES
+    theme.use_theme(st.ux.picked)
+    save_prefs(st)
+    st.message = i18n.t(st.pt, "Theme: ", "Tema: ") + theme.name(st.ux.picked)
+}
+
+/// Nas configurações, o tema sob a seleção ou o ponteiro aparece antes de escolhido.
+func void preview_theme(mut st: AppState, lay: layout.Layout) {
+    mut shown = st.ux.picked
+    if st.view == VIEW_SETTINGS && !st.palette_open {
+        rows = render.panel_rows(st)
+        mut at = st.ux.row_sel
+        i = st.hover_row - layout.ROW_BODY
+        if st.hover_col > lay.left && st.hover_col < lay.right_x && i >= 0 && i < lay.rows { at = st.ux.row_scroll + i }
+        if at >= 0 && at < rows.len() {
+            parts = util.split_tabs(rows[at])
+            if parts[0] == "t" { shown = max(theme.find(parts[1].slice(6, parts[1].byte_len())), 0) }
+        }
+    }
+    if shown != theme.active() {
+        theme.use_theme(shown)
+    }
+}
+
+/// Abre as configurações com o tema atual selecionado.
+func void open_themes(mut st: AppState) {
+    set_view(st, VIEW_SETTINGS)
+    st.ux.row_sel = st.ux.picked + 1
+}
+
 func void cycle_icons(mut st: AppState) {
     if st.icons_mode == "auto" { st.icons_mode = "nerd" }
     else if st.icons_mode == "nerd" { st.icons_mode = "plain" }
@@ -155,17 +193,85 @@ func void cycle_icons(mut st: AppState) {
 func void new_chat(mut st: AppState) {
     if st.thinking { return }
     st.messages = []
+    st.ux.hub.thread = ""
     st.chat_scroll = 0
     chat_session.control(st.harness, "new", "")
     set_view(st, VIEW_AGENT_CHAT)
     st.focus_pane = PANE_EDITOR
 }
 
-func void panel_action(mut st: AppState, index: int) {
+/// Passa o editor, os arquivos, o Git e o LSP para outra pasta.
+func void switch_project(mut st: AppState, path: string) {
+    if path == st.workspace { return }
+    if st.thinking {
+        st.message = i18n.t(st.pt, "Wait for the answer before switching projects", "Espere a resposta antes de trocar de projeto")
+        return
+    }
+    if st.editor.modified && st.confirm != path {
+        st.confirm = path
+        st.message = i18n.t(st.pt, "Unsaved: Ctrl+S saves, or switch again to discard", "Não salvo: Ctrl+S salva, ou troque de novo para descartar")
+        return
+    }
+    st.confirm = ""
+    ed.close(st.editor)
+    st.workspace = path
+    st.tabs = none()
+    st.expanded = none()
+    st.diff = none()
+    st.search_hits = none()
+    field.clear(st.search)
+    st.searched = ""
+    st.file_sel = 0
+    st.file_scroll = 0
+    new_chat(st)
+    set_view(st, VIEW_WORKSPACE)
+    st.focus_pane = PANE_FILES
+    lsp_session.stop(st.lsp)
+    st.lsp = lsp_session.offline()
+    lsp_session.start(st.lsp, path)
+    st.dirty_refresh = true
+    hub.request(st, "open", "", "", "")
+    st.message = i18n.t(st.pt, "Project: ", "Projeto: ") + util.file_name(path)
+}
+
+/// Um item da barra lateral; `col` é 0 quando veio do teclado.
+func void panel_action(mut st: AppState, index: int, col: int, width: int) {
     rows = panel.rows(st)
     if index < 0 || index >= rows.len() { return }
     row = rows[index]
+    // A marca da direita: ×, + ou ✎.
+    edge = col > 0 && col >= width - 4
     if row.kind == "new" { new_chat(st); return }
+    if row.kind == "addproject" { hub.open_studio(st, "add"); return }
+    if row.kind == "addbot" { hub.request(st, "botnew", "", "", ""); return }
+    st.agent_sel = index - row.sub
+    if row.kind == "project" {
+        p = st.ux.hub.projects[row.index]
+        if edge && row.sub == 0 { remove_project(st, p.id) }
+        else { hub.request(st, "switch", p.id, "", "") }
+        return
+    }
+    if row.kind == "thread" {
+        t = st.ux.hub.threads[row.index]
+        if edge { remove_thread(st, t.id) }
+        else if st.thinking { st.message = i18n.t(st.pt, "Wait for the answer", "Espere a resposta") }
+        else {
+            hub.request(st, "thread", t.id, "", "")
+            chat_session.control(st.harness, "new", "")
+            set_view(st, VIEW_AGENT_CHAT)
+        }
+        return
+    }
+    if row.kind == "bot" {
+        b = st.ux.hub.bots[row.index]
+        if edge || (col >= 2 && col <= 5) { hub.open_studio(st, b.id); return }
+        // Clicar de novo no bot escolhido volta ao agente comum.
+        st.ux.hub.bot = st.ux.hub.bot == b.id ? "" : b.id
+        hub.follow_bot(st)
+        set_view(st, VIEW_AGENT_CHAT)
+        st.focus_pane = PANE_EDITOR
+        return
+    }
     if row.kind == "provider" {
         st.provider_sel = row.index
         st.model_sel = 0
@@ -174,9 +280,84 @@ func void panel_action(mut st: AppState, index: int) {
     } else {
         return
     }
-    st.agent_sel = index
     set_view(st, VIEW_AGENT_CHAT)
     st.focus_pane = PANE_EDITOR
+}
+
+func void remove_project(mut st: AppState, id: string) {
+    if hub.confirm(st, "project:" + id, i18n.t(st.pt, "Again to remove it from the list (files stay)", "De novo para tirar da lista (os arquivos ficam)")) {
+        hub.request(st, "remove", id, "", "")
+    }
+}
+
+func void remove_thread(mut st: AppState, id: string) {
+    if hub.confirm(st, "thread:" + id, i18n.t(st.pt, "Again to delete this chat", "De novo para apagar a conversa")) {
+        hub.request(st, "delthread", id, "", "")
+        if st.ux.hub.thread == id { new_chat(st) }
+    }
+}
+
+/// x ou Delete remove, e edita o bot.
+func bool panel_key(mut st: AppState, key: int) {
+    rows = panel.rows(st)
+    if st.agent_sel < 0 || st.agent_sel >= rows.len() { return false }
+    row = rows[st.agent_sel]
+    removing = key == 120 || key == Key::delete()
+    if row.kind == "project" {
+        id = st.ux.hub.projects[row.index].id
+        if removing { remove_project(st, id) }
+        else { return false }
+        return true
+    }
+    if row.kind == "thread" && removing { remove_thread(st, st.ux.hub.threads[row.index].id); return true }
+    if row.kind == "bot" && (key == 101 || removing) { hub.open_studio(st, st.ux.hub.bots[row.index].id); return true }
+    return false
+}
+
+/// O que o harness respondeu sobre projetos e bots.
+func void apply_hub(mut st: AppState) {
+    st.harness.hub_ready = false
+    hubstate.apply(st.ux.hub, st.harness.hub_projects, st.harness.hub_threads, st.harness.hub_bots)
+    if st.harness.hub_note != "" {
+        st.message = st.harness.hub_note
+        st.harness.hub_note = ""
+    }
+    if st.harness.hub_edit != "" {
+        hub.open_studio(st, st.harness.hub_edit)
+        st.harness.hub_edit = ""
+    }
+    hub.take_thread(st)
+    path = st.harness.hub_open
+    st.harness.hub_open = ""
+    if path != "" { switch_project(st, path) }
+    if st.ux.boot < 100 { finish_boot(st) }
+}
+
+func void finish_boot(mut st: AppState) {
+    st.ux.boot = 100
+    st.ux.done_at = now_ms()
+}
+
+func void studio_key(mut st: AppState, key: int) {
+    if st.ux.hub.ask != "" {
+        if key == Key::escape() {
+            if st.ux.hub.studio == "add" { hub.close_studio(st) }
+            else { st.ux.hub.ask = "" }
+        }
+        else if key == Key::enter() { hub.commit(st) }
+        else if key == 22 { paste_text(st, clipboard.paste()) }
+        else { _ = field_key(st.ux.hub.input, key) }
+        return
+    }
+    list = hub.entries(st)
+    if key == Key::escape() { hub.close_studio(st) }
+    else if key == Key::up() { st.ux.hub.row = max(st.ux.hub.row - 1, 0) }
+    else if key == Key::down() { st.ux.hub.row = util.bound(st.ux.hub.row + 1, 0, max(list.len() - 1, 0)) }
+    else if st.ux.hub.row < list.len() {
+        entry = list[st.ux.hub.row]
+        if key == Key::enter() || key == Key::right() { hub.activate(st, entry.key, 1) }
+        else if key == Key::left() { hub.activate(st, entry.key, -1) }
+    }
 }
 
 func bool slash_command(mut st: AppState, text: string) {
@@ -198,12 +379,29 @@ func bool slash_command(mut st: AppState, text: string) {
         chat_session.panel(st.harness, "usage", "limit:" + text.slice(7, text.byte_len()), st.workspace)
     }
     else if text == "/compact" { compact(st) }
+    else if text == "/theme" { open_themes(st) }
+    else if util.starts_with(text, "/theme ") {
+        wanted = theme.find(text.slice(7, text.byte_len()).trim())
+        if wanted >= 0 { set_theme(st, wanted) }
+        else { open_themes(st) }
+    }
+    else if text == "/project" { hub.open_studio(st, "add") }
+    else if text == "/bot" { cycle_bot(st) }
+    else if text == "/newbot" { hub.request(st, "botnew", "", "", "") }
     else if util.starts_with(text, "/firecrawl ") {
         chat_session.request_set_key(st.harness, "firecrawl", text.slice(11, text.byte_len()).trim())
         st.message = i18n.t(st.pt, "Firecrawl key saved", "Chave do Firecrawl salva")
     }
-    else { st.message = i18n.t(st.pt, "Commands: ", "Comandos: ") + "/new /compact /usage /limit 750k /plan /ask /auto /paste /model /provider /login /key /lang" }
+    else { st.message = i18n.t(st.pt, "Commands: ", "Comandos: ") + "/new /theme /project /bot /newbot /compact /usage /limit 750k /plan /ask /auto /paste /model /provider /login /key /lang" }
     return true
+}
+
+/// O próximo bot; depois do último, o agente comum.
+func void cycle_bot(mut st: AppState) {
+    at = hubstate.bot_at(st.ux.hub, st.ux.hub.bot) + 1
+    st.ux.hub.bot = at < st.ux.hub.bots.len() ? st.ux.hub.bots[at].id : ""
+    hub.follow_bot(st)
+    st.message = "Bot: " + data.agent_name(st)
 }
 
 /// Asks the model for a summary that replaces the conversation, freeing context.
@@ -228,7 +426,7 @@ func void send(mut st: AppState, history: string) {
     model = models.len() == 0 ? "default" : models[providers.clamp_index(st.model_sel, models.len())]
     st.thinking = true
     st.ux.think_at = now_ms()
-    chat_session.send_chat(st.harness, provider, model, st.workspace, history)
+    chat_session.send_chat(st.harness, provider, model, st.workspace, st.ux.hub.bot, history)
 }
 
 func void cycle_mode(mut st: AppState) {
@@ -269,7 +467,8 @@ func void submit_chat(mut st: AppState) {
     st.ux.media.attach = []
     st.ux.media.thumb = []
     if text == "" { text = i18n.t(st.pt, "Look at the image.", "Veja a imagem.") }
-    st.messages.push(chat.Message { role: "user", who: i18n.t(st.pt, "You", "Você"), text: text, images: images })
+    st.messages.push(chat.Message { role: "user", who: i18n.t(st.pt, "You", "Você"), text: text, images: images, bot: "" })
+    hub.save(st)
     st.ux.compacting = false
     send(st, chat.history(st.messages))
 }
@@ -281,12 +480,12 @@ func Vec<string> commands(pt: bool) {
         return ["> Salvar arquivo", "> Buscar no projeto", "> Git e diff", "> Chat do agente", "> Automações",
             "> Conexões", "> Configurações", "> Atualizar", "> Recolher painel de agentes",
             "> Recolher painel de arquivos", "> Trocar provedor", "> Trocar modelo", "> Sair",
-            "> Language: English", "> Nova conversa", "> Modo do agente", "> Artifacts", "> Extensões", "> Uso e limites", "> Compactar conversa"]
+            "> Language: English", "> Nova conversa", "> Modo do agente", "> Artifacts", "> Extensões", "> Uso e limites", "> Compactar conversa", "> Adicionar projeto", "> Novo bot", "> Trocar bot", "> Mudar tema"]
     }
     return ["> Save file", "> Search project", "> Git and diff", "> Agent chat", "> Automations",
         "> Connections", "> Settings", "> Refresh", "> Toggle agents panel",
         "> Toggle files panel", "> Next provider", "> Next model", "> Quit",
-        "> Idioma: Português", "> New chat", "> Agent mode", "> Artifacts", "> Extensions", "> Usage and limits", "> Compact conversation"]
+        "> Idioma: Português", "> New chat", "> Agent mode", "> Artifacts", "> Extensions", "> Usage and limits", "> Compact conversation", "> Add project", "> New bot", "> Next bot", "> Change theme"]
 }
 
 func void find_again(mut st: AppState) {
@@ -355,6 +554,10 @@ func void run_palette(mut st: AppState, index: int) {
     else if at == 17 { set_view(st, VIEW_EXTENSIONS) }
     else if at == 18 { set_view(st, VIEW_USAGE) }
     else if at == 19 { set_view(st, VIEW_AGENT_CHAT); compact(st) }
+    else if at == 20 { hub.open_studio(st, "add") }
+    else if at == 21 { hub.request(st, "botnew", "", "", "") }
+    else if at == 22 { set_view(st, VIEW_AGENT_CHAT); cycle_bot(st) }
+    else if at == 23 { open_themes(st) }
 }
 
 // ── Mouse ──
@@ -378,10 +581,11 @@ func void activate_row(mut st: AppState, at: int) {
     rows = render.panel_rows(st)
     if at < 0 || at >= rows.len() { return }
     parts = util.split_tabs(rows[at])
-    if parts[0] != "i" && parts[0] != "a" { return }
+    if parts[0] != "i" && parts[0] != "a" && parts[0] != "t" { return }
     st.ux.row_sel = at
     id = parts[1]
-    if util.starts_with(id, "view:") { view_file(st, id.slice(5, id.byte_len()), artifact_files(st)) }
+    if parts[0] == "t" { set_theme(st, max(theme.find(id.slice(6, id.byte_len())), 0)) }
+    else if util.starts_with(id, "view:") { view_file(st, id.slice(5, id.byte_len()), artifact_files(st)) }
     else if id == "ui:lang" { set_language(st, !st.pt) }
     else if id == "ui:icons" { cycle_icons(st) }
     else if id == "ui:provider" { cycle_provider(st) }
@@ -422,6 +626,25 @@ func void apply_panel(mut st: AppState) {
 
 func void click_center(mut st: AppState, lay: layout.Layout, i: int, col: int) {
     st.focus_pane = PANE_EDITOR
+    if st.ux.hub.studio != "" {
+        if st.ux.hub.studio == "add" {
+            if i == 4 { field.click(st.ux.hub.input, col - lay.center_x - 2, lay.center - 5) }
+            return
+        }
+        list = hub.entries(st)
+        at = i - render.studio_top(lay)
+        if at < 0 || at >= list.len() { return }
+        if st.ux.hub.ask == list[at].key { field.click(st.ux.hub.input, col - lay.center_x - 3, lay.center - 5); return }
+        st.ux.hub.ask = ""
+        st.ux.hub.row = at
+        hub.activate(st, list[at].key, 1)
+        return
+    }
+    // A cena da tela inicial: clicar troca.
+    if i < render.scene_rows(st) {
+        st.ux.scene = (st.ux.scene + 1) % space.SCENES
+        return
+    }
     if st.view == VIEW_AGENT_CHAT {
         if i == 0 { cycle_model(st) }
         else if i == lay.rows - 2 { field.click(st.chat, col - lay.center_x - 4, render.input_width(lay)) }
@@ -539,7 +762,7 @@ func void click(mut st: AppState, lay: layout.Layout, row: int, col: int) {
     lsp_session.close_completion(st.lsp)
     if col <= lay.left {
         if st.left_collapsed { st.left_collapsed = false; return }
-        panel_action(st, st.agent_scroll + i)
+        panel_action(st, st.agent_scroll + i, col, lay.left)
         return
     }
     if col >= lay.right_x {
@@ -638,7 +861,7 @@ func void show_hover(mut st: AppState) {
 }
 
 func void save_prefs(st: AppState) {
-    settings.save(st.pt, st.icons_mode, st.ux.left_w, st.ux.right_w)
+    settings.save(st.pt, st.icons_mode, st.ux.left_w, st.ux.right_w, st.ux.picked)
 }
 
 /// Põe a borda do painel na coluna do mouse; estreito demais, recolhe.
@@ -715,8 +938,15 @@ func void move_selection(mut st: AppState, delta: int) {
         if st.file_sel < st.file_scroll { st.file_scroll = st.file_sel }
         if st.file_sel >= st.file_scroll + st.body_rows { st.file_scroll = st.file_sel - st.body_rows + 1 }
     } else if st.focus_pane == PANE_AGENTS {
-        st.agent_sel = util.bound(st.agent_sel + delta, 0, util.bound(panel.rows(st).len() - 1, 0, 100000))
-        if st.agent_sel < st.agent_scroll { st.agent_scroll = st.agent_sel }
+        rows = panel.rows(st)
+        // Pula títulos, espaços e as linhas de continuação de um item.
+        mut at = st.agent_sel + delta
+        while at >= 0 && at < rows.len() {
+            if rows[at].sub == 0 && rows[at].kind != "space" && rows[at].kind != "title" { break }
+            at += delta
+        }
+        if at >= 0 && at < rows.len() { st.agent_sel = at }
+        if st.agent_sel < st.agent_scroll { st.agent_scroll = max(st.agent_sel - 1, 0) }
         if st.agent_sel >= st.agent_scroll + st.body_rows { st.agent_scroll = st.agent_sel - st.body_rows + 1 }
     } else if st.view == VIEW_SEARCH {
         st.search_sel = util.bound(st.search_sel + delta, 0, util.bound(st.search_hits.len() - 1, 0, 100000))
@@ -726,7 +956,7 @@ func void move_selection(mut st: AppState, delta: int) {
         mut at = st.ux.row_sel + delta
         while at >= 0 && at < rows.len() {
             kind = util.split_tabs(rows[at])[0]
-            if kind == "i" || kind == "a" { break }
+            if kind == "i" || kind == "a" || kind == "t" { break }
             at += delta
         }
         if at >= 0 && at < rows.len() { st.ux.row_sel = at }
@@ -873,7 +1103,9 @@ func Vec<string> artifact_files(st: AppState) {
 func void paste_text(mut st: AppState, text: string) {
     if text == "" { return }
     clean = text.replace("\r", "").replace("\t", "    ")
-    if editing(st) {
+    if st.ux.hub.studio != "" {
+        if st.ux.hub.ask != "" { field.insert(st.ux.hub.input, clean.replace("\n", " ").trim()) }
+    } else if editing(st) {
         ed.delete_selection(st.editor)
         ed.insert_block(st.editor, clean)
         st.lsp_sync_hold = 2
@@ -1121,6 +1353,9 @@ func void handle_key(mut st: AppState, key: int) {
     st.ux.point_pending = false
     if key == 17 { request_quit(st); return }
     if st.palette_open { palette_key(st, key); return }
+    // Atalhos globais (abaixo de Ctrl+Z) seguem valendo com o estúdio aberto.
+    if st.ux.hub.studio != "" && (key > 26 || key == 22 || key == 1 || key == 23 || key == Key::enter() || key == Key::escape() || key == Key::tab() || key == 8) { studio_key(st, key); return }
+    if st.focus_pane == PANE_AGENTS && !st.left_collapsed && panel_key(st, key) { return }
     if st.ux.media.path != "" && viewer_key(st, key) { return }
     if st.view == VIEW_AGENT_CHAT && st.focus_pane == PANE_EDITOR && !st.key_capture {
         if key == ALT + 118 { _ = paste_image(st, true); return }
@@ -1209,9 +1444,33 @@ func void handle_key(mut st: AppState, key: int) {
     else if key == Key::down() || key == 106 { move_selection(st, 1) }
     else if key == Key::enter() {
         if st.focus_pane == PANE_FILES { activate_file(st, st.file_sel) }
-        else if st.focus_pane == PANE_AGENTS { panel_action(st, st.agent_sel) }
+        else if st.focus_pane == PANE_AGENTS { panel_action(st, st.agent_sel, 0, 0) }
         else if render.panel_name(st.view) != "" { activate_row(st, st.ux.row_sel) }
     }
+}
+
+func void loading(term: Terminal, mut st: AppState, step: string, progress: int) {
+    st.ux.boot = progress
+    motion.splash(term, st.ux.scene, st.ux.boot_at, st.pt, step, progress)
+}
+
+func void start_theme(term: Terminal, chosen: int) {
+    theme.use_theme(chosen)
+    theme.paint_terminal(term)
+}
+
+func void repaint_theme(term: Terminal, mut st: AppState) {
+    if st.ux.painted == theme.active() { return }
+    theme.paint_terminal(term)
+    st.ux.painted = theme.active()
+}
+
+func void end_theme(term: Terminal) {
+    theme.restore_terminal(term)
+}
+
+func void open_hub(mut st: AppState) {
+    hub.request(st, "open", "", "", "")
 }
 
 func main() {
@@ -1326,20 +1585,37 @@ func main() {
             media: gallery.empty(),
             think_at: 0,
             compacting: false,
-            colored: [],
+            colored: highlight.fresh(),
+            peek: highlight.fresh(),
             recent: none(),
+            hub: hubstate.blank(),
+            boot: 0,
+            boot_at: now_ms(),
+            done_at: 0,
+            scene: (now_ms() / 1000) % space.SCENES,
+            picked: prefs.picked,
+            painted: -1,
         },
     }
     _ = term.alternate_screen()
+    // Fora do `main`: no backend dinâmico, os campos `theme` e `hub` do estado
+    // escondem os módulos de mesmo nome aqui dentro.
+    start_theme(term, prefs.picked)
     _ = term.clear()
-    motion.splash(term)
+    // Um quadro por etapa real; a abertura não espera a animação.
+    loading(term, st, i18n.t(st.pt, "reading files", "lendo arquivos"), 10)
     data.load_automation_labels(st)
     data.refresh_all(st)
+    loading(term, st, i18n.t(st.pt, "language server", "servidor de linguagem"), 40)
     lsp_session.start(st.lsp, ws)
     st.harness.lang = st.pt ? "pt" : "en"
+    loading(term, st, i18n.t(st.pt, "starting agent", "abrindo agente"), 60)
     chat_session.start(st.harness, ws)
     chat_session.request_status(st.harness)
     chat_session.panel(st.harness, "startup", "", ws)
+    open_hub(st)
+    st.ux.boot = st.harness.ready ? 70 : 100
+    st.ux.done_at = now_ms()
     _ = term.enable_mouse()
     // Eventos já na fila são tratados antes de desenhar de novo (roda, setas).
     mut queued = -8
@@ -1349,6 +1625,12 @@ func main() {
         data.lsp_tick(st)
         if st.lsp.hover_ready { show_hover(st) }
         if st.harness.panel_ready { apply_panel(st) }
+        if st.ux.boot < 100 {
+            if st.harness.alive { st.ux.boot = max(st.ux.boot, 85) }
+            // Sem resposta, a tela não fica girando para sempre.
+            if now_ms() - st.ux.boot_at > 15000 { finish_boot(st) }
+        }
+        if st.harness.hub_ready { apply_hub(st) }
         data.harness_tick(st)
         if st.harness.ghost_ready { show_ghost(st) }
         data.lsp_maybe_sync(st)
@@ -1358,6 +1640,8 @@ func main() {
         st.body_rows = util.bound(lay.rows, 1, 1000)
         st.edit_width = util.bound(lay.center - layout.GUTTER, 10, 1000)
         if queued == -8 || now_ms() - drawn_at >= 50 {
+            preview_theme(st, lay)
+            repaint_theme(term, st)
             _ = term.begin_frame()
             render.draw(st, term)
             _ = term.end_frame()
@@ -1370,6 +1654,7 @@ func main() {
         if st.lsp.pending || st.ux.grep_pending { wait = 120 }
         else if st.ux.ghost_pending { wait = 500 }
         if st.harness.ghost_waiting { wait = 80 }
+        if st.ux.boot < 100 { wait = 60 }
         mut key = queued
         queued = -8
         if key == -8 { key = term.read_key(wait) }
@@ -1381,7 +1666,7 @@ func main() {
             ask_hover(st, st.ux.point_row, st.ux.point_col)
         }
         // Colar no terminal chega como uma rajada de teclas: junta e insere de uma vez.
-        if is_text(key) && !st.palette_open && (editing(st) || st.view == VIEW_AGENT_CHAT) {
+        if is_text(key) && !st.palette_open && (editing(st) || st.view == VIEW_AGENT_CHAT || st.ux.hub.ask != "") {
             mut burst: Vec<int> = [key]
             mut next = term.read_key(4)
             while is_text(next) && burst.len() < 4000 {
@@ -1412,6 +1697,7 @@ func main() {
     _ = term.disable_mouse()
     lsp_session.stop(st.lsp)
     chat_session.stop(st.harness)
+    end_theme(term)
     _ = term.show_cursor()
     _ = term.main_screen()
 }

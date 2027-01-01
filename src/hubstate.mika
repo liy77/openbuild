@@ -1,0 +1,107 @@
+// Projetos, conversas e bots como a tela os conhece; o harness guarda em ~/.openbuild.
+import field from "./field.mika"
+import util from "./util.mika"
+
+pub class Project {
+    id: string
+    name: string
+    path: string
+    icon: int
+    color: int
+    active: bool
+    threads: int
+}
+
+pub class Thread {
+    id: string
+    bot: string
+    title: string
+}
+
+pub class Bot {
+    id: string
+    name: string
+    sprite: int
+    color: int
+    hat: int
+    provider: string
+    model: string
+    job: string
+}
+
+pub class Hub {
+    projects: Vec<Project>
+    threads: Vec<Thread>
+    bots: Vec<Bot>
+    /// The bot and the saved conversation of the chat on screen; empty is none.
+    bot: string
+    thread: string
+    /// What the middle panel edits: a bot id, "add" for a new project, or nothing.
+    studio: string
+    /// The text field being typed in there: "name", "job", "path" or nothing.
+    ask: string
+    input: field.Field
+    row: int
+    /// The removal waiting for a second request.
+    armed: string
+}
+
+pub func Hub blank() {
+    return Hub { projects: [], threads: [], bots: [], bot: "", thread: "", studio: "", ask: "", input: field.empty(), row: 0, armed: "" }
+}
+
+func Vec<string> cells(line: string, count: int) {
+    mut out: Vec<string> = []
+    mut from = 0
+    while out.len() < count - 1 {
+        at = util.find_sub_from(line, "¦", from)
+        if at < 0 { break }
+        out.push(line.slice(from, at))
+        from = at + 2
+    }
+    out.push(line.slice(from, line.byte_len()))
+    while out.len() < count { out.push("") }
+    return out
+}
+
+pub func void apply(mut h: Hub, projects: string, threads: string, bots: string) {
+    mut p: Vec<Project> = []
+    for line in util.split_lines(projects) {
+        c = cells(line, 7)
+        p.push(Project { id: c[0], name: c[1], path: c[2], icon: util.to_int(c[3]), color: util.to_int(c[4]), active: c[5] == "1", threads: util.to_int(c[6]) })
+    }
+    h.projects = p
+    mut t: Vec<Thread> = []
+    for line in util.split_lines(threads) {
+        c = cells(line, 3)
+        t.push(Thread { id: c[0], bot: c[1], title: c[2] })
+    }
+    h.threads = t
+    mut b: Vec<Bot> = []
+    for line in util.split_lines(bots) {
+        c = cells(line, 8)
+        b.push(Bot { id: c[0], name: c[1], sprite: util.to_int(c[2]), color: util.to_int(c[3]), hat: util.to_int(c[4]), provider: c[5], model: c[6], job: c[7] })
+    }
+    h.bots = b
+}
+
+pub func int bot_at(h: Hub, id: string) {
+    for i in 0..h.bots.len() {
+        if h.bots[i].id == id { return i }
+    }
+    return -1
+}
+
+/// One stored message line: role, who, bot, images and the text.
+pub func Vec<string> message_cells(line: string) {
+    return cells(line, 5)
+}
+
+test "rows become projects, threads and bots" {
+    mut h = blank()
+    apply(h, "a1¦demo¦C:\\demo¦3¦2¦1¦4", "t1¦rivet¦first question", "rivet¦Rivet¦0¦0¦1¦¦¦do it¦now")
+    assert h.projects.len() == 1 && h.projects[0].icon == 3 && h.projects[0].active
+    assert h.threads[0].title == "first question"
+    assert h.bots[0].job == "do it¦now" && bot_at(h, "rivet") == 0 && bot_at(h, "x") == -1
+    assert message_cells("user¦You¦¦¦a ¦ b")[4] == "a ¦ b"
+}

@@ -55,11 +55,6 @@ pub func LspSession offline() {
     }
 }
 
-func string tsx_runner() {
-    root = util.openbuild_root()
-    return platform.tsx(root)
-}
-
 pub func string bridge_script() {
     root = util.openbuild_root()
     if root != "" { return root + platform.sep() + "tools" + platform.sep() + "lsp-bridge.ts" }
@@ -74,7 +69,7 @@ pub func bool start(mut s: LspSession, workspace: string) {
     s.bridge_path = bridge_script()
     mut argv: Vec<string> = []
     argv.push(s.bridge_path)
-    mut h = platform.spawn(tsx_runner(), argv, workspace)
+    mut h = platform.spawn_script(util.openbuild_root(), argv, workspace)
     if h < 0 {
         s.status = "LSP: could not start the bridge"
         return false

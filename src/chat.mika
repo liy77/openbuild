@@ -1,12 +1,16 @@
 // Conversa com o agente: mensagens e como viram linhas na tela.
 import util from "./util.mika"
 import jsonline from "./jsonline.mika"
+import hubstate from "./hubstate.mika"
+import highlight from "./highlight.mika"
 
 pub class Message {
     role: string
     who: string
     text: string
     images: string
+    /// O bot que respondeu, ou vazio.
+    bot: string
 }
 
 pub class Line {
@@ -14,6 +18,13 @@ pub class Line {
     head: bool
     mine: bool
     image: string
+    /// O bot cujo rosto abre a linha, ou -1.
+    face: int
+    color: int
+    /// Linha de um bloco de código: a linguagem, o estado e onde o código começa.
+    code: string
+    state: int
+    state_col: int
 }
 
 /// O histórico recente, pronto para o harness.
@@ -28,20 +39,89 @@ pub func string history(messages: Vec<Message>) {
     return out
 }
 
-func void block(mut out: Vec<Line>, who: string, text: string, images: string, mine: bool, width: int) {
-    out.push(Line { text: who, head: true, mine: mine, image: "" })
-    for path in util.split_lines(images) {
-        out.push(Line { text: "  ▣ " + util.file_name(path) + "  (click to view)", head: false, mine: mine, image: path })
-    }
-    mut body: Vec<string> = []
-    util.wrap(body, text, width - 2)
-    for line in body { out.push(Line { text: "  " + line, head: false, mine: mine, image: "" }) }
-    out.push(Line { text: "", head: false, mine: false, image: "" })
+func Line text_line(text: string, mine: bool, image: string) {
+    return Line { text: text, head: false, mine: mine, image: image, face: -1, color: 0, code: "", state: 0, state_col: 0 }
 }
 
-pub func Vec<Line> layout(messages: Vec<Message>, pending_who: string, pending: string, width: int) {
+/// O texto de uma mensagem: o que está entre ``` é código, sem juntar nem aparar.
+func void prose(mut out: Vec<Line>, text: string, pad: string, mine: bool, width: int) {
+    mut plain = ""
+    mut lang = ""
+    mut state = 0
+    mut s = highlight.spec("plain")
+    for raw in text.split("\n") {
+        row = raw.replace("\r", "").replace("\t", "    ")
+        fence = row.trim().starts_with("```")
+        if lang == "" && !fence {
+            plain = plain == "" ? row : plain + "\n" + row
+            continue
+        }
+        if plain != "" { wrapped(out, plain, pad, mine, width); plain = "" }
+        if fence {
+            if lang == "" {
+                tag = row.trim()
+                lang = highlight.lang_of(tag.slice(3, tag.byte_len()).trim())
+                s = highlight.spec(lang)
+                state = 0
+            } else {
+                lang = ""
+            }
+            out.push(text_line(pad + row, mine, ""))
+            continue
+        }
+        // Linhas longas continuam na de baixo, com o estado que tinham.
+        mut rest = row
+        loop {
+            at = util.byte_of_col(rest, width)
+            part = rest.slice(0, at)
+            mut line = text_line(pad + part, mine, "")
+            line.code = lang
+            line.state = state
+            line.state_col = pad.byte_len()
+            out.push(line)
+            state = highlight.advance(part, s, state)
+            rest = rest.slice(at, rest.byte_len())
+            if rest == "" { break }
+        }
+    }
+    if plain != "" { wrapped(out, plain, pad, mine, width) }
+}
+
+func void wrapped(mut out: Vec<Line>, text: string, pad: string, mine: bool, width: int) {
+    mut body: Vec<string> = []
+    util.wrap(body, text, width)
+    for line in body { out.push(text_line(pad + line, mine, "")) }
+}
+
+func void block(mut out: Vec<Line>, who: string, text: string, images: string, mine: bool, bot: string, hub: hubstate.Hub, width: int) {
+    at = mine ? -1 : hubstate.bot_at(hub, bot)
+    color = at >= 0 ? hub.bots[at].color : 0
+    // O rosto do bot vem antes do nome.
+    out.push(Line { text: at >= 0 ? "     " + who : who, head: true, mine: mine, image: "", face: at, color: color, code: "", state: 0, state_col: 0 })
+    pad = "  "
+    for path in util.split_lines(images) {
+        out.push(text_line("  ▣ " + util.file_name(path) + "  (click to view)", mine, path))
+    }
+    prose(out, text, pad, mine, max(width - util.width_of(pad), 10))
+    out.push(text_line("", false, ""))
+}
+
+/// A conversa vazia com um bot escolhido: ele grande, com o que faz.
+func void greet(mut out: Vec<Line>, hub: hubstate.Hub, width: int) {
+    at = hubstate.bot_at(hub, hub.bot)
+    if at < 0 { return }
+    bot = hub.bots[at]
+    out.push(text_line("", false, ""))
+    out.push(Line { text: "     " + bot.name, head: true, mine: false, image: "", face: at, color: bot.color, code: "", state: 0, state_col: 0 })
+    mut body: Vec<string> = []
+    util.wrap(body, bot.job, max(width - 4, 10))
+    for line in body { out.push(text_line("  " + line, false, "")) }
+}
+
+pub func Vec<Line> layout(messages: Vec<Message>, pending_who: string, pending: string, hub: hubstate.Hub, width: int) {
     mut out: Vec<Line> = []
-    for m in messages { block(out, m.who, m.text, m.images, m.role == "user", width) }
-    if pending_who != "" { block(out, pending_who, pending, "", false, width) }
+    for m in messages { block(out, m.who, m.text, m.images, m.role == "user", m.bot, hub, width) }
+    if pending_who != "" { block(out, pending_who, pending, "", false, hub.bot, hub, width) }
+    if out.len() == 0 { greet(out, hub, width) }
     return out
 }

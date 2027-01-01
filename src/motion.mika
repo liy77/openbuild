@@ -3,15 +3,24 @@ import { Terminal } from @terminal
 import { now_ms } from @std
 import theme from "./theme.mika"
 import util from "./util.mika"
+import space from "./space.mika"
+import { min, max } from @cmp
 
 pub func int rgb(r: int, g: int, b: int) {
     return 16777216 + r * 65536 + g * 256 + b
 }
 
-/// From the accent blue (0) to the Mocida violet (100).
+func int mix(from: int, to: int, at: int) {
+    return from + (to - from) * at / 100
+}
+
+/// From the theme accent (0) to its second color (100).
 pub func int gradient(at: int) {
     t = util.bound(at, 0, 100)
-    return rgb(115 + 65 * t / 100, 212 - 72 * t / 100, 255)
+    p = theme.Palette::current()
+    a = p.accent - 16777216
+    b = p.mocida - 16777216
+    return rgb(mix(a / 65536, b / 65536, t), mix(a / 256 % 256, b / 256 % 256, t), mix(a % 256, b % 256, t))
 }
 
 pub func string spinner(frame: int) {
@@ -60,42 +69,53 @@ pub func int percent(used: int, total: int) {
 
 /// Green, then yellow from 70% and red from 90%.
 pub func int level_color(used: int, total: int) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     pct = percent(used, total)
     return pct >= 90 ? p.err : (pct >= 70 ? p.warn : p.ok)
 }
 
-/// The logo sweeping in; any key skips it.
-pub func void splash(term: Terminal) {
+/// A space scene in half blocks, `w` dots wide and `rows` screen rows tall.
+pub func void scene(term: Terminal, row: int, col: int, kind: int, w: int, rows: int, t: int, progress: int) {
+    dots = space.frame(kind, w, rows * 2, t, progress)
+    for y in 0..rows {
+        _ = term.cursor_to(row + y, col)
+        // No tema claro a cena fica numa janela escura, onde as estrelas aparecem.
+        sky = theme.light(theme.active()) ? rgb(18, 20, 32) : -1
+        for x in 0..w { half(term, dots[y * 2 * w + x], dots[(y * 2 + 1) * w + x], sky) }
+    }
+}
+
+/// One screen cell holding two dots, at the cursor; -1 is an empty dot.
+pub func void half(term: Terminal, top: int, bottom: int, bg: int) {
+    if top == -1 && bottom == -1 { _ = term.styled(" ", -1, bg, 0) }
+    else if top == -1 { _ = term.styled("▄", bottom, bg, 0) }
+    else if bottom == -1 { _ = term.styled("▀", top, bg, 0) }
+    else { _ = term.styled("▀", top, bottom, 0) }
+}
+
+/// The name beside the scene: what is loading and how far, or done.
+pub func void caption(term: Terminal, row: int, width: int, col: int, kind: int, pt: bool, step: string, progress: int) {
+    p = theme.Palette::current()
+    done = progress >= 100
+    text = done ? "✔ " + (pt ? "pronto" : "done") : space.name(kind, pt) + "  " + step + " ${progress}%"
+    left = col + max((width - util.width_of(text)) / 2, 0)
+    _ = term.cursor_to(row, col)
+    _ = term.styled(util.pad_right("", width), -1, -1, 0)
+    _ = term.cursor_to(row, left)
+    _ = term.styled(text, done ? p.ok : gradient(progress), -1, 1)
+}
+
+/// One opening frame, drawn between the start-up steps; it never waits.
+pub func void splash(term: Terminal, kind: int, since: int, pt: bool, step: string, progress: int) {
     w = term.width()
     h = term.height()
     if w < 60 || h < 16 { return }
-    p = theme.Palette::grok()
-    top = "█▀█ █▀█ █▀▀ █▄ █ █▄▄ █ █ █ █   █▀▄"
-    bottom = "█▄█ █▀▀ ██▄ █ ▀█ █▄█ █▄█ █ █▄▄ █▄▀"
-    left = (w - util.width_of(top)) / 2 + 1
-    row = h / 2 - 2
-    total = util.width_of(top)
-    for step in 1..13 {
-        shown = total * step / 12
-        _ = term.begin_frame()
-        _ = term.clear()
-        for i in 0..shown {
-            color = i >= shown - 2 && step < 12 ? p.banner_fg : gradient(i * 100 / total)
-            a = util.byte_of_col(top, i)
-            b = util.byte_of_col(top, i + 1)
-            _ = term.cursor_to(row, left + i)
-            _ = term.styled(top.slice(a, b), color, -1, 1)
-            c = util.byte_of_col(bottom, i)
-            d = util.byte_of_col(bottom, i + 1)
-            _ = term.cursor_to(row + 1, left + i)
-            _ = term.styled(bottom.slice(c, d), color, -1, 1)
-        }
-        line = meter(step, 12, 12)
-        _ = term.cursor_to(row + 3, (w - 12) / 2 + 1)
-        _ = term.styled(line, gradient(step * 100 / 12), -1, 0)
-        _ = term.end_frame()
-        _ = term.flush()
-        if term.read_key(22) != -8 { return }
-    }
+    rows = util.bound(h - 7, 6, 10)
+    top = max((h - rows - 3) / 2, 1)
+    _ = term.begin_frame()
+    _ = term.clear()
+    scene(term, top, (w - 32) / 2 + 1, kind, 32, rows, now_ms() - since, progress)
+    caption(term, top + rows + 1, w, 1, kind, pt, step, progress)
+    _ = term.end_frame()
+    _ = term.flush()
 }

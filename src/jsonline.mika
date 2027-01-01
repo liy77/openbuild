@@ -82,8 +82,8 @@ pub func string harness_set_key(id: int, provider: string, key: string) {
 }
 
 /// `messages` são objetos já montados com `message`.
-pub func string harness_chat(id: int, provider: string, model: string, workspace: string, lang: string, mode: string, messages: string) {
-    return "{\"id\":" + "${id}" + ",\"cmd\":\"chat\",\"mode\":\"" + mode + "\",\"lang\":\"" + lang + "\",\"provider\":\"" + escape(provider) + "\",\"model\":\"" + escape(model)
+pub func string harness_chat(id: int, provider: string, model: string, workspace: string, lang: string, mode: string, bot: string, messages: string) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"chat\",\"bot\":\"" + escape(bot) + "\",\"mode\":\"" + mode + "\",\"lang\":\"" + lang + "\",\"provider\":\"" + escape(provider) + "\",\"model\":\"" + escape(model)
         + "\",\"workspace\":\"" + escape(workspace) + "\",\"messages\":[" + messages + "]}"
 }
 
@@ -109,4 +109,15 @@ pub func string harness_panel(view: string, action: string, workspace: string, l
 pub func string harness_suggest(id: int, provider: string, model: string, path: string, lang: string, prefix: string, suffix: string) {
     return "{\"id\":" + "${id}" + ",\"cmd\":\"suggest\",\"lang\":\"" + lang + "\",\"provider\":\"" + escape(provider) + "\",\"model\":\"" + escape(model)
         + "\",\"path\":\"" + escape(path) + "\",\"prefix\":\"" + escape(prefix) + "\",\"suffix\":\"" + escape(suffix) + "\"}"
+}
+
+/// Projetos, conversas e bots: `action` sobre `target`.
+pub func string harness_hub(action: string, target: string, field: string, value: string, bot: string, workspace: string, lang: string, messages: string) {
+    return "{\"cmd\":\"hub\",\"action\":\"" + action + "\",\"target\":\"" + escape(target) + "\",\"field\":\"" + field + "\",\"value\":\"" + escape(value)
+        + "\",\"bot\":\"" + escape(bot) + "\",\"workspace\":\"" + escape(workspace) + "\",\"lang\":\"" + lang + "\",\"messages\":[" + messages + "]}"
+}
+
+/// Uma mensagem guardada numa conversa, com quem falou e qual bot.
+pub func string saved(role: string, who: string, content: string, images: string, bot: string) {
+    return "{\"role\":\"" + role + "\",\"who\":\"" + escape(who) + "\",\"content\":\"" + escape(content) + "\",\"images\":\"" + escape(images) + "\",\"bot\":\"" + escape(bot) + "\"}"
 }

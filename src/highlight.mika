@@ -1,46 +1,30 @@
+// Cores do código por tabela: cada linguagem diz as suas palavras, comentários e
+// delimitadores. O que atravessa linhas (comentário, texto, bloco de código) é um
+// número, o estado em que a linha começa.
 import { Terminal } from @terminal
-import grok_theme from "./grok_theme.mika"
-import tui from "./tui.mika"
+import theme from "./theme.mika"
 import util from "./util.mika"
+import { min, max } from @cmp
 
-func bool is_keyword(word: string, lang: string) {
-    mut words = " function const let var import export from return if else for while class new async await true false null "
-    if lang == "mika" || lang == "crs" {
-        words = " func class import from return if else while for match mut pub const true false macro test guard auto break continue static enum in "
-    } else if lang == "rs" {
-        words = " fn let mut pub use struct enum impl trait match if else for while loop return mod const static async await move ref self Self true false where unsafe crate super in as break continue "
-    } else if lang == "py" {
-        words = " def class import from return if elif else for while in not and or is None True False with as try except finally raise lambda yield pass break continue async await "
-    } else if lang == "go" {
-        words = " func package import return if else for range switch case type struct interface map chan go defer var const nil true false break continue "
-    } else if lang == "json" || lang == "md" || lang == "plain" {
-        words = " true false null "
-    }
-    return words.contains(" " + word + " ")
-}
+const CODE: int = 0
+const MARKUP: int = 1
+const MARKDOWN: int = 2
+const DATA: int = 3
+const STYLE: int = 4
 
-pub func string lang_from_path(path: string) {
-    ext = util.extension(util.file_name(path))
-    if ext == "mika" || ext == "crs" { return "mika" }
-    if ext == "rs" { return "rs" }
-    if ext == "ts" || ext == "tsx" { return "ts" }
-    if ext == "js" || ext == "jsx" || ext == "mjs" { return "js" }
-    if ext == "json" { return "json" }
-    if ext == "toml" { return "toml" }
-    if ext == "md" || ext == "mdx" { return "md" }
-    if ext == "py" || ext == "pyi" { return "py" }
-    if ext == "go" { return "go" }
-    if ext == "yaml" || ext == "yml" { return "yaml" }
-    if ext == "cs" { return "cs" }
-    if ext == "c" || ext == "cpp" || ext == "h" || ext == "hpp" { return "cpp" }
-    if ext == "lua" { return "lua" }
-    if ext == "ps1" { return "ps1" }
-    if ext == "sh" { return "sh" }
-    return "plain"
-}
-
-func bool hash_comments(lang: string) {
-    return lang == "py" || lang == "toml" || lang == "yaml" || lang == "ps1" || lang == "sh"
+pub class Spec {
+    lang: string
+    kind: int
+    words: string
+    line: string
+    line2: string
+    open: string
+    close: string
+    quotes: string
+    /// Delimitadores de texto que atravessa linhas; "" quando não há.
+    multi: string
+    multi2: string
+    nocase: bool
 }
 
 /// Um trecho de uma só cor.
@@ -50,86 +34,592 @@ pub class Seg {
     flags: int
 }
 
-/// Uma linha já separada em trechos; vale enquanto o texto não mudar.
+/// Uma linha já separada em trechos; vale enquanto o texto e o estado não mudarem.
 pub class Colored {
     source: string
     lang: string
+    theme_id: int
+    state: int
+    end: int
     segs: Vec<Seg>
 }
 
-func void add(mut out: Vec<Seg>, text: string, fg: int, flags: int) {
-    out.push(Seg { text: text, fg: fg, flags: flags })
+pub class Cache {
+    rows: Vec<Colored>
+    /// Estado no fim de cada linha do arquivo, e a linha que o deu.
+    lines: Vec<string>
+    starts: Vec<int>
+    ends: Vec<int>
+    lang: string
 }
 
-/// Pinta o código a partir do cursor do terminal, sobre o fundo `bg`. O
-/// `cache` evita reler, a cada quadro, as linhas que já estavam na tela.
-pub func void paint_line(term: Terminal, mut cache: Vec<Colored>, slot: int, line: string, lang: string, bg: int) {
-    while cache.len() < 256 { cache.push(Colored { source: "", lang: "", segs: [] }) }
-    at = slot % 256
-    mut entry = cache[at]
-    if entry.source != line || entry.lang != lang {
-        entry = Colored { source: line, lang: lang, segs: split(line, lang) }
-        cache[at] = entry
+pub func Cache fresh() {
+    return Cache { rows: [], lines: [], starts: [], ends: [], lang: "" }
+}
+
+// ── Linguagens ──
+
+pub func string lang_from_path(path: string) {
+    file = util.file_name(path).to_lowercase()
+    if file == "dockerfile" || file.starts_with("dockerfile.") { return "docker" }
+    if file == "makefile" || file == "gnumakefile" { return "make" }
+    if file == ".env" || file.starts_with(".env.") || file == ".gitignore" || file == ".gitattributes" || file == ".editorconfig" { return "ini" }
+    if file == "gemfile" || file == "rakefile" { return "ruby" }
+    ext = util.extension(file)
+    return lang_of(ext)
+}
+
+/// O nome de uma linguagem a partir da extensão ou do rótulo de um bloco ```.
+pub func string lang_of(ext: string) {
+    e = ext.to_lowercase()
+    if e == "" { return "plain" }
+    table = [
+        "mika mika crs mui kson", "rs rs rust", "ts ts mts cts typescript", "tsx tsx", "js js mjs cjs javascript", "jsx jsx",
+        "json json jsonc json5 lock", "py py pyi pyw python", "go go golang", "c c h", "cpp cpp cc cxx hpp hh hxx c++ ino",
+        "cs cs csharp c#", "java java", "kotlin kt kts kotlin", "swift swift", "ruby rb ruby gemspec", "php php",
+        "lua lua", "sh sh bash zsh fish shell console", "ps1 ps1 psm1 psd1 powershell pwsh", "html html htm vue svelte astro",
+        "xml xml svg xaml csproj vcxproj plist", "css css less", "scss scss sass", "md md mdx markdown", "yaml yaml yml",
+        "toml toml", "ini ini cfg conf properties env", "sql sql", "docker docker dockerfile", "make make mk makefile cmake",
+        "zig zig", "dart dart", "scala scala sc", "elixir ex exs elixir", "haskell hs haskell",
+    ]
+    for row in table {
+        names = row.split(" ")
+        for i in 1..names.len() {
+            if names[i] == e { return names[0] }
+        }
     }
-    for s in entry.segs { tui.styled(term, s.text, s.fg, bg, s.flags) }
+    return "plain"
 }
 
-func Vec<Seg> split(line: string, lang: string) {
-    mut out: Vec<Seg> = []
+const C_WORDS: string = " auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while bool true false NULL "
+const JS_WORDS: string = " as async await break case catch class const continue debugger default delete do else export extends false finally for from function get if import in instanceof let new null of return set static super switch this throw true try typeof undefined var void while with yield "
+const TS_WORDS: string = " abstract any as asserts async await bigint boolean break case catch class const continue declare default delete do else enum export extends false finally for from function get if implements import in infer instanceof interface is keyof let module namespace never new null number object of override private protected public readonly return satisfies set static string super switch symbol this throw true try type typeof undefined unique unknown var void while yield "
+
+func string words_of(lang: string) {
+    if lang == "ts" || lang == "tsx" { return TS_WORDS }
+    if lang == "js" || lang == "jsx" { return JS_WORDS }
+    if lang == "mika" { return " func class enum impl trait import from return if else while for loop in match mut pub const static true false None Some Ok Err macro test assert guard defer break continue self as view signal requires ensures ghost auto repeat int float bool string json void " }
+    if lang == "rs" { return " as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while i8 i16 i32 i64 u8 u16 u32 u64 usize isize f32 f64 str bool char " }
+    if lang == "py" { return " False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda match case nonlocal not or pass raise return self try while with yield " }
+    if lang == "go" { return " break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var nil true false iota string int int64 bool byte rune error any " }
+    if lang == "c" { return C_WORDS }
+    if lang == "cpp" { return C_WORDS + "alignas alignof and asm catch class concept constexpr consteval co_await co_return co_yield decltype delete explicit export friend mutable namespace new noexcept not nullptr operator or private protected public requires static_cast template this throw try typeid typename using virtual override final " }
+    if lang == "cs" { return " abstract as async await base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach get goto if implicit in init int interface internal is lock long namespace new null object operator out override params private protected public readonly record ref return sealed set short sizeof static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using var virtual void volatile where while yield " }
+    if lang == "java" { return " abstract assert boolean break byte case catch char class const continue default do double else enum extends false final finally float for goto if implements import instanceof int interface long native new null package permits private protected public record return sealed short static strictfp super switch synchronized this throw throws transient true try var void volatile while yield " }
+    if lang == "kotlin" { return " abstract actual annotation as break by catch class companion const constructor continue crossinline data do else enum expect external false final finally for fun get if import in infix init inline inner interface internal is lateinit noinline null object open operator out override package private protected public reified return sealed set super suspend this throw true try typealias val var vararg when where while " }
+    if lang == "swift" { return " actor any as associatedtype async await break case catch class continue default defer deinit do else enum extension fallthrough false fileprivate final for func guard if import in indirect init inout internal is lazy let mutating nil open operator override private protocol public repeat rethrows return self Self some static struct subscript super switch throw throws true try typealias var weak where while " }
+    if lang == "ruby" { return " alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield require require_relative attr_accessor attr_reader puts " }
+    if lang == "php" { return " abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enum extends final finally fn for foreach function global goto if implements include instanceof interface isset list match namespace new null or print private protected public readonly require return static switch throw trait try unset use var while xor yield true false " }
+    if lang == "lua" { return " and break do else elseif end false for function goto if in local nil not or repeat return then true until while " }
+    if lang == "sh" { return " if then else elif fi for while until do done case esac in function return local export readonly declare unset shift exit break continue source echo cd test set trap eval exec " }
+    if lang == "ps1" { return " begin break catch class continue data do dynamicparam else elseif end enum exit filter finally for foreach from function if in param process return switch throw trap try until using while " }
+    if lang == "sql" { return " add all alter and any as asc begin between by cascade case check column commit constraint create cross database default delete desc distinct drop else end exists foreign from full function group having if in index inner insert into is join key left like limit not null offset on or order outer primary procedure references returning right rollback select set table then transaction trigger union unique update values view when where with int integer text varchar boolean timestamp date numeric serial true false " }
+    if lang == "docker" { return " from run cmd label maintainer expose env add copy entrypoint volume user workdir arg onbuild stopsignal healthcheck shell as " }
+    if lang == "make" { return " ifeq ifneq ifdef ifndef else endif include define endef export override set if endif foreach function endfunction add_executable add_library project cmake_minimum_required target_link_libraries " }
+    if lang == "zig" { return " addrspace align allowzero and anyframe anytype asm async await break callconv catch comptime const continue defer else enum errdefer error export extern false fn for if inline noalias noinline nosuspend null opaque or orelse packed pub resume return struct suspend switch test threadlocal true try undefined union unreachable usingnamespace var volatile while u8 u16 u32 u64 i32 i64 usize f32 f64 bool void " }
+    if lang == "dart" { return " abstract as assert async await base break case catch class const continue covariant default deferred do dynamic else enum export extends extension external factory false final finally for get hide if implements import in interface is late library mixin new null on operator part required rethrow return sealed set show static super switch sync this throw true try typedef var void when while with yield int double bool " }
+    if lang == "scala" { return " abstract case catch class def do else enum extends false final finally for forSome given if implicit import lazy match new null object override package private protected return sealed super then this throw trait try true type using val var while with yield " }
+    if lang == "elixir" { return " after alias and case catch cond def defmacro defmodule defp defprotocol defimpl defstruct do else end false fn for if import in nil not or quote raise receive require rescue true try unless unquote use when with " }
+    if lang == "haskell" { return " case class data default deriving do else family forall foreign if import in infix infixl infixr instance let module newtype of qualified then type where " }
+    if lang == "json" || lang == "yaml" || lang == "toml" || lang == "ini" { return " true false null yes no on off " }
+    return ""
+}
+
+pub func Spec spec(lang: string) {
+    mut s = Spec { lang: lang, kind: CODE, words: words_of(lang), line: "//", line2: "", open: "/*", close: "*/", quotes: "\"'", multi: "", multi2: "", nocase: false }
+    if lang == "js" || lang == "ts" || lang == "jsx" || lang == "tsx" || lang == "go" { s.multi = "`" }
+    else if lang == "py" { s.line = "#"; s.open = ""; s.multi = "\"\"\""; s.multi2 = "'''" }
+    else if lang == "java" || lang == "kotlin" || lang == "swift" || lang == "scala" { s.multi = "\"\"\"" }
+    else if lang == "dart" { s.multi = "\"\"\""; s.multi2 = "'''" }
+    else if lang == "elixir" { s.line = "#"; s.open = ""; s.multi = "\"\"\"" }
+    else if lang == "ruby" { s.line = "#"; s.open = "=begin"; s.close = "=end" }
+    else if lang == "php" { s.line2 = "#" }
+    else if lang == "lua" { s.line = "--"; s.open = "--[["; s.close = "]]"; s.multi = "[[" }
+    else if lang == "sql" { s.line = "--"; s.nocase = true }
+    else if lang == "haskell" { s.line = "--"; s.open = "{-"; s.close = "-}"; s.quotes = "\"" }
+    else if lang == "sh" || lang == "make" || lang == "docker" { s.line = "#"; s.open = ""; s.nocase = lang == "docker" }
+    else if lang == "ps1" { s.line = "#"; s.open = "<#"; s.close = "#>"; s.nocase = true }
+    else if lang == "zig" { s.open = "" }
+    else if lang == "html" || lang == "xml" { s.kind = MARKUP; s.line = ""; s.open = "<!--"; s.close = "-->" }
+    else if lang == "md" { s.kind = MARKDOWN; s.line = ""; s.open = "" }
+    else if lang == "yaml" { s.kind = DATA; s.line = "#"; s.open = "" }
+    else if lang == "toml" { s.kind = DATA; s.line = "#"; s.open = ""; s.multi = "\"\"\""; s.multi2 = "'''" }
+    else if lang == "ini" { s.kind = DATA; s.line = "#"; s.line2 = ";"; s.open = "" }
+    else if lang == "json" { s.kind = DATA; s.quotes = "\"" }
+    else if lang == "css" { s.kind = STYLE; s.line = "" }
+    else if lang == "scss" { s.kind = STYLE }
+    else if lang == "plain" { s.open = ""; s.line2 = "#"; s.quotes = "\"" }
+    return s
+}
+
+/// O texto que comenta uma linha nesta linguagem.
+pub func string line_comment(lang: string) {
+    return spec(lang).line
+}
+
+/// Se algo desta linguagem pode atravessar linhas.
+pub func bool spans(s: Spec) {
+    return s.open != "" || s.multi != "" || s.kind == MARKDOWN
+}
+
+// ── Separação ──
+
+class Out {
+    segs: Vec<Seg>
+    line: string
+    plain: int
+    plain_fg: int
+}
+
+/// O trecho de `from` a `to` numa cor; o que ficou antes sai na cor comum.
+func void put(mut o: Out, from: int, to: int, fg: int, flags: int) {
+    if from > o.plain { o.segs.push(Seg { text: o.line.slice(o.plain, from), fg: o.plain_fg, flags: 0 }) }
+    if to > from { o.segs.push(Seg { text: o.line.slice(from, to), fg: fg, flags: flags }) }
+    o.plain = to
+}
+
+func bool at(line: string, i: int, what: string) {
+    n = what.byte_len()
+    if n == 0 || i + n > line.byte_len() { return false }
+    for k in 0..n {
+        if line.byte_at(i + k) != what.byte_at(k) { return false }
+    }
+    return true
+}
+
+/// Onde `what` aparece a partir de `i`, pulando escapes; -1 se não aparece.
+func int closing(line: string, i: int, what: string) {
     n = line.byte_len()
+    mut j = i
+    while j < n {
+        if line.byte_at(j) == 92 { j += 2; continue }
+        if at(line, j, what) { return j }
+        j += 1
+    }
+    return -1
+}
+
+func bool word_byte(b: int) {
+    return util.is_word(b) || b >= 128
+}
+
+func int word_end(line: string, i: int, dashes: bool) {
+    n = line.byte_len()
+    mut j = i
+    while j < n && (word_byte(line.byte_at(j)) || (dashes && line.byte_at(j) == 45)) { j += 1 }
+    return j
+}
+
+func int skip_spaces(line: string, i: int) {
+    mut j = i
+    while j < line.byte_len() && line.byte_at(j) == 32 { j += 1 }
+    return j
+}
+
+func int byte_or(line: string, i: int) {
+    return i >= 0 && i < line.byte_len() ? line.byte_at(i) : 0
+}
+
+/// Código, dados e estilo. Devolve o estado no fim da linha.
+func int code(mut o: Out, s: Spec, start: int) {
+    p = theme.Palette::current()
+    line = o.line
+    n = line.byte_len()
+    dashes = s.kind != CODE || s.lang == "ps1" || s.lang == "make"
     mut i = 0
-    mut plain = 0
+    if start > 0 {
+        end_mark = start == 1 ? s.close : (start == 2 ? (s.multi == "[[" ? "]]" : s.multi) : s.multi2)
+        found = closing(line, 0, end_mark)
+        fg = start == 1 ? p.comment : p.str
+        if found < 0 { put(o, 0, n, fg, start == 1 ? 2 : 0); return start }
+        i = found + end_mark.byte_len()
+        put(o, 0, i, fg, start == 1 ? 2 : 0)
+    }
     while i < n {
         b = line.byte_at(i)
-        mut end = i
-        mut fg = 0
-        mut flags = 0
-        if (b == 47 && i + 1 < n && line.byte_at(i + 1) == 47) || (b == 35 && hash_comments(lang)) {
-            end = n
-            fg = grok_theme.comment_fg()
-            flags = 2
-        } else if b == 34 || (b == 39 && lang != "rs" && lang != "md" && lang != "plain") || b == 96 {
-            mut j = i + 1
-            while j < n {
-                cj = line.byte_at(j)
-                if cj == 92 { j += 2; continue }
-                j += 1
-                if cj == b { break }
-            }
-            end = min(j, n)
-            fg = grok_theme.str_fg()
-        } else if b >= 48 && b <= 57 && (i == 0 || !util.is_word(line.byte_at(i - 1))) {
-            mut j = i
-            while j < n && (util.is_word(line.byte_at(j)) || line.byte_at(j) == 46) { j += 1 }
-            end = j
-            fg = grok_theme.number_fg()
-        } else if util.is_word(b) {
-            mut j = i
-            while j < n && util.is_word(line.byte_at(j)) { j += 1 }
-            end = j
-            if is_keyword(line.slice(i, j), lang) {
-                fg = grok_theme.kw_fg()
-                flags = 1
-            } else if j < n && line.byte_at(j) == 40 {
-                fg = grok_theme.fn_fg()
-            } else if b >= 65 && b <= 90 {
-                fg = grok_theme.type_fg()
-            } else {
-                end = i
-                plain = max(plain, 0)
-                i = j
+        if b == 32 { i += 1; continue }
+        // Comentário de bloco antes do de linha: `--[[` começa com `--`.
+        if s.open != "" && at(line, i, s.open) {
+            found = closing(line, i + s.open.byte_len(), s.close)
+            if found < 0 { put(o, i, n, p.comment, 2); return 1 }
+            put(o, i, found + s.close.byte_len(), p.comment, 2)
+            i = found + s.close.byte_len()
+            continue
+        }
+        if (at(line, i, s.line) && !(s.line == "#" && i > 0 && byte_or(line, i - 1) != 32)) || (at(line, i, s.line2) && (i == 0 || byte_or(line, i - 1) == 32)) {
+            put(o, i, n, p.comment, 2)
+            return 0
+        }
+        if s.multi != "" && (at(line, i, s.multi) || at(line, i, s.multi2)) {
+            first = at(line, i, s.multi)
+            mark = first ? s.multi : s.multi2
+            end_mark = mark == "[[" ? "]]" : mark
+            found = closing(line, i + mark.byte_len(), end_mark)
+            if found < 0 { put(o, i, n, p.str, 0); return first ? 2 : 3 }
+            put(o, i, found + end_mark.byte_len(), p.str, 0)
+            i = found + end_mark.byte_len()
+            continue
+        }
+        if (b == 34 && s.quotes.contains("\"")) || (b == 39 && s.quotes.contains("'")) {
+            // Em Rust, `'a` sozinho é um tempo de vida.
+            if b == 39 && (s.lang == "rs" || s.lang == "haskell") && byte_or(line, i + 2) != 39 && byte_or(line, i + 1) != 92 { i += 1; continue }
+            // Em dados, um apóstrofo no meio de uma palavra não abre texto.
+            if b == 39 && s.kind == DATA && i > 0 && word_byte(byte_or(line, i - 1)) { i += 1; continue }
+            found = closing(line, i + 1, line.slice(i, i + 1))
+            end = found < 0 ? n : found + 1
+            key = s.kind == DATA && byte_or(line, skip_spaces(line, end)) == 58
+            put(o, i, end, key ? p.func_name : p.str, 0)
+            i = end
+            continue
+        }
+        if b == 64 && word_byte(byte_or(line, i + 1)) {
+            end = word_end(line, i + 1, dashes)
+            put(o, i, end, s.kind == STYLE ? p.kw : p.func_name, 0)
+            i = end
+            continue
+        }
+        if b == 36 && (word_byte(byte_or(line, i + 1)) || byte_or(line, i + 1) == 123 || byte_or(line, i + 1) == 40) {
+            mut end = word_end(line, i + 1, false)
+            if byte_or(line, i + 1) == 123 { found = closing(line, i + 2, "}"); end = found < 0 ? n : found + 1 }
+            put(o, i, end, p.number, 0)
+            i = max(end, i + 1)
+            continue
+        }
+        if b == 35 && (s.lang == "c" || s.lang == "cpp" || s.lang == "cs" || s.lang == "swift") && word_byte(byte_or(line, i + 1)) {
+            end = word_end(line, i + 1, false)
+            put(o, i, end, p.kw, 1)
+            i = end
+            continue
+        }
+        // Cores em CSS: #a0b1c2.
+        if b == 35 && s.kind == STYLE && util.is_word(byte_or(line, i + 1)) {
+            end = word_end(line, i + 1, true)
+            put(o, i, end, p.number, 0)
+            i = end
+            continue
+        }
+        // JSX: o nome da tag depois de `<` ou `</`.
+        if b == 60 && (s.lang == "tsx" || s.lang == "jsx") {
+            name = byte_or(line, i + 1) == 47 ? i + 2 : i + 1
+            before = byte_or(line, i - 1)
+            if util.is_word(byte_or(line, name)) && !util.is_word(before) {
+                end = word_end(line, name, true)
+                put(o, name, end, p.kw, 0)
+                i = end
                 continue
             }
         }
-        if end > i {
-            if i > plain { add(out, line.slice(plain, i), grok_theme.plain_fg(), 0) }
-            add(out, line.slice(i, end), fg, flags)
+        if b >= 48 && b <= 57 {
+            mut j = i
+            while j < n && (util.is_word(line.byte_at(j)) || line.byte_at(j) == 46 || line.byte_at(j) == 37) { j += 1 }
+            put(o, i, j, p.number, 0)
+            i = j
+            continue
+        }
+        if word_byte(b) {
+            end = word_end(line, i, dashes)
+            word = line.slice(i, end)
+            next = skip_spaces(line, end)
+            key = s.nocase ? word.to_lowercase() : word
+            if s.words.contains(" " + key + " ") { put(o, i, end, p.kw, 1) }
+            else if byte_or(line, next) == 40 { put(o, i, end, p.func_name, 0) }
+            else if s.kind == DATA && (byte_or(line, next) == 58 || byte_or(line, next) == 61) { put(o, i, end, p.func_name, 0) }
+            else if s.kind == STYLE && byte_or(line, next) == 58 { put(o, i, end, p.func_name, 0) }
+            else if s.lang == "make" && i == 0 && (byte_or(line, next) == 58 || byte_or(line, next) == 61) { put(o, i, end, p.func_name, 1) }
+            else if s.kind == STYLE && (byte_or(line, i - 1) == 46 || byte_or(line, i - 1) == 35) { put(o, i, end, p.type_name, 0) }
+            else if b >= 65 && b <= 90 && s.kind == CODE { put(o, i, end, p.type_name, 0) }
             i = end
-            plain = end
-        } else {
-            i = util.next_boundary(line, i)
+            continue
+        }
+        // Seções: [tabela] em TOML e INI.
+        if b == 91 && s.kind == DATA && skip_spaces(line, 0) == i && (s.lang == "toml" || s.lang == "ini") {
+            put(o, i, n, p.type_name, 1)
+            return 0
+        }
+        i += 1
+    }
+    return 0
+}
+
+/// HTML e XML. 20 é dentro de uma tag; 3000+ é script e 4000+ é estilo.
+func int markup(mut o: Out, s: Spec, start: int) {
+    p = theme.Palette::current()
+    line = o.line
+    n = line.byte_len()
+    if start >= 3000 {
+        css = start >= 4000
+        shut = line.to_lowercase().contains(css ? "</style" : "</script")
+        if !shut {
+            inner = code(o, spec(css ? "css" : "js"), start - (css ? 4000 : 3000))
+            return (css ? 4000 : 3000) + inner
         }
     }
-    if n > plain { add(out, line.slice(plain, n), grok_theme.plain_fg(), 0) }
-    return out
+    mut i = 0
+    mut inside = start == 20
+    mut tag = ""
+    if start == 1 {
+        found = closing(line, 0, "-->")
+        if found < 0 { put(o, 0, n, p.comment, 2); return 1 }
+        i = found + 3
+        put(o, 0, i, p.comment, 2)
+    }
+    while i < n {
+        b = line.byte_at(i)
+        if !inside && at(line, i, "<!--") {
+            found = closing(line, i + 4, "-->")
+            if found < 0 { put(o, i, n, p.comment, 2); return 1 }
+            put(o, i, found + 3, p.comment, 2)
+            i = found + 3
+        } else if !inside && b == 60 {
+            mut name = i + 1
+            if byte_or(line, name) == 47 || byte_or(line, name) == 33 || byte_or(line, name) == 63 { name += 1 }
+            end = word_end(line, name, true)
+            tag = byte_or(line, i + 1) == 47 ? "" : line.slice(name, end).to_lowercase()
+            put(o, name, end, p.kw, 1)
+            inside = true
+            i = max(end, i + 1)
+        } else if inside && b == 62 {
+            inside = false
+            i += 1
+            if (tag == "script" || tag == "style") && !line.to_lowercase().contains("</" + tag) { return tag == "style" ? 4000 : 3000 }
+        } else if inside && (b == 34 || b == 39) {
+            found = closing(line, i + 1, line.slice(i, i + 1))
+            end = found < 0 ? n : found + 1
+            put(o, i, end, p.str, 0)
+            i = end
+        } else if inside && word_byte(b) {
+            end = word_end(line, i, true)
+            put(o, i, end, p.type_name, 0)
+            i = end
+        } else if !inside && b == 38 {
+            end = word_end(line, i + 1, false)
+            put(o, i, end, p.number, 0)
+            i = max(end, i + 1)
+        } else {
+            i += 1
+        }
+    }
+    return inside ? 20 : 0
+}
+
+/// Os blocos ``` guardam a linguagem no estado: 100 + índice * 5000 + estado dela.
+func Vec<string> fences() {
+    return ["plain", "mika", "rs", "ts", "tsx", "js", "jsx", "json", "py", "go", "c", "cpp", "cs", "java", "kotlin", "swift", "ruby", "php", "lua", "sh", "ps1", "html", "xml", "css", "scss", "yaml", "toml", "ini", "sql", "docker", "make", "zig", "dart", "scala", "elixir", "haskell", "md"]
+}
+
+func int markdown(mut o: Out, s: Spec, start: int) {
+    p = theme.Palette::current()
+    line = o.line
+    n = line.byte_len()
+    first = skip_spaces(line, 0)
+    fenced = at(line, first, "```") || at(line, first, "~~~")
+    if start >= 100 {
+        if fenced { put(o, 0, n, p.comment, 0); return 0 }
+        id = (start - 100) / 5000
+        langs = fences()
+        inner = advance_code(o, spec(langs[id]), (start - 100) % 5000)
+        return 100 + id * 5000 + inner
+    }
+    if fenced {
+        put(o, 0, n, p.comment, 0)
+        tag = line.slice(first + 3, n).trim()
+        space = util.find_sub(tag, " ")
+        lang = lang_of(space < 0 ? tag : tag.slice(0, space))
+        return 100 + max(util.index_of(fences(), lang), 0) * 5000
+    }
+    if byte_or(line, first) == 35 { put(o, 0, n, p.kw, 1); return 0 }
+    if byte_or(line, first) == 62 { put(o, 0, n, p.comment, 2); return 0 }
+    mut i = first
+    if (byte_or(line, i) == 45 || byte_or(line, i) == 42 || byte_or(line, i) == 43) && byte_or(line, i + 1) == 32 {
+        put(o, i, i + 1, p.number, 1)
+        i += 2
+    }
+    while i < n {
+        b = line.byte_at(i)
+        if b == 96 {
+            found = closing(line, i + 1, "`")
+            if found < 0 { break }
+            put(o, i, found + 1, p.str, 0)
+            i = found + 1
+        } else if at(line, i, "**") {
+            found = closing(line, i + 2, "**")
+            if found < 0 { break }
+            put(o, i, found + 2, p.type_name, 1)
+            i = found + 2
+        } else if b == 91 {
+            found = closing(line, i + 1, "](")
+            end = found < 0 ? -1 : closing(line, found + 2, ")")
+            if end < 0 { i += 1; continue }
+            put(o, i, found + 1, p.func_name, 0)
+            put(o, found + 1, end + 1, p.comment, 0)
+            i = end + 1
+        } else {
+            i += 1
+        }
+    }
+    return 0
+}
+
+func int advance_code(mut o: Out, s: Spec, start: int) {
+    if s.kind == MARKUP { return markup(o, s, start) }
+    return code(o, s, start)
+}
+
+func int split(mut o: Out, s: Spec, start: int) {
+    mut end = 0
+    if s.kind == MARKDOWN { end = markdown(o, s, start) }
+    else { end = advance_code(o, s, start) }
+    n = o.line.byte_len()
+    put(o, n, n, 0, 0)
+    return end
+}
+
+func Out out_for(line: string) {
+    return Out { segs: [], line: line, plain: 0, plain_fg: theme.Palette::current().plain }
+}
+
+/// O estado em que a linha seguinte começa.
+pub func int advance(line: string, s: Spec, start: int) {
+    // A maioria das linhas não abre nada: sem separar em trechos.
+    if start == 0 && s.kind != MARKUP && s.kind != MARKDOWN {
+        if (s.open == "" || !line.contains(s.open)) && (s.multi == "" || !line.contains(s.multi)) && (s.multi2 == "" || !line.contains(s.multi2)) { return 0 }
+    }
+    mut o = out_for(line)
+    return split(o, s, start)
+}
+
+/// Estado no fim de cada linha até `upto`; só refaz o que mudou.
+pub func Vec<int> states(mut cache: Cache, lines: Vec<string>, lang: string, upto: int) {
+    if cache.lang != lang {
+        cache.lang = lang
+        cache.lines = []
+        cache.starts = []
+        cache.ends = []
+    }
+    s = spec(lang)
+    if !spans(s) { return [] }
+    mut state = 0
+    count = min(upto, lines.len())
+    for i in 0..count {
+        if i < cache.ends.len() {
+            if cache.starts[i] != state || cache.lines[i] != lines[i] {
+                cache.starts[i] = state
+                cache.lines[i] = lines[i]
+                cache.ends[i] = advance(lines[i], s, state)
+            }
+        } else {
+            cache.starts.push(state)
+            cache.lines.push(lines[i])
+            cache.ends.push(advance(lines[i], s, state))
+        }
+        state = cache.ends[i]
+    }
+    return cache.ends
+}
+
+/// O estado em que a linha `index` começa, tirado de `states`.
+pub func int before(ends: Vec<int>, index: int) {
+    return index > 0 && index <= ends.len() ? ends[index - 1] : 0
+}
+
+/// Os trechos de uma linha; `cache` evita refazer as que já estavam na tela.
+pub func Vec<Seg> segments(mut cache: Cache, slot: int, line: string, lang: string, state: int) {
+    while cache.rows.len() < 512 { cache.rows.push(Colored { source: "", lang: "", theme_id: -1, state: 0, end: 0, segs: [] }) }
+    at_slot = slot % 512
+    entry = cache.rows[at_slot]
+    now = theme.active()
+    if entry.source == line && entry.lang == lang && entry.state == state && entry.theme_id == now { return entry.segs }
+    mut o = out_for(line)
+    end = split(o, spec(lang), state)
+    cache.rows[at_slot] = Colored { source: line, lang: lang, theme_id: now, state: state, end: end, segs: o.segs }
+    return o.segs
+}
+
+/// Pinta a partir do cursor do terminal os bytes `from..to` da linha, sobre `bg`.
+pub func void paint_span(term: Terminal, mut cache: Cache, slot: int, line: string, lang: string, state: int, from: int, to: int, bg: int) {
+    mut pos = 0
+    for seg in segments(cache, slot, line, lang, state) {
+        size = seg.text.byte_len()
+        a = max(from - pos, 0)
+        b = min(to - pos, size)
+        if b > a { _ = term.styled(a == 0 && b == size ? seg.text : seg.text.slice(a, b), seg.fg, bg, seg.flags) }
+        pos += size
+        if pos >= to { break }
+    }
+}
+
+/// A linha inteira, a partir do cursor.
+pub func void paint_line(term: Terminal, mut cache: Cache, slot: int, line: string, lang: string, bg: int) {
+    paint_span(term, cache, slot, line, lang, 0, 0, line.byte_len(), bg)
+}
+
+// ── Testes ──
+
+/// As cores dos trechos, como "texto:classe".
+func string shape(line: string, lang: string, state: int) {
+    p = theme.Palette::current()
+    mut o = out_for(line)
+    end = split(o, spec(lang), state)
+    mut out = ""
+    mut joined = ""
+    for s in o.segs {
+        joined = joined + s.text
+        mut c = ""
+        if s.fg == p.kw { c = "k" }
+        else if s.fg == p.str { c = "s" }
+        else if s.fg == p.comment { c = "c" }
+        else if s.fg == p.number { c = "n" }
+        else if s.fg == p.func_name { c = "f" }
+        else if s.fg == p.type_name { c = "t" }
+        if c != "" { out = out + c + "(" + s.text + ")" }
+    }
+    assert joined == line, "lost text: ${line} -> ${joined}"
+    return out + ">${end}"
+}
+
+test "one sample of each family" {
+    assert shape("const x: Foo = bar(1) // n", "ts", 0) == "k(const)t(Foo)f(bar)n(1)c(// n)>0", shape("const x: Foo = bar(1) // n", "ts", 0)
+    assert shape("return <div id=\"a\">", "tsx", 0) == "k(return)k(div)s(\"a\")>0", shape("return <div id=\"a\">", "tsx", 0)
+    assert shape("/* a", "js", 0) == "c(/* a)>1"
+    assert shape("b */ let", "js", 1) == "c(b */)k(let)>0"
+    assert shape("s = `a", "js", 0) == "s(`a)>2"
+    assert shape("x = \"\"\"doc", "py", 0) == "s(\"\"\"doc)>2", shape("x = \"\"\"doc", "py", 0)
+    assert shape("def f(): # c", "py", 0) == "k(def)f(f)c(# c)>0"
+    assert shape("fn a<'x>(v: &'x str) {}", "rs", 0) == "k(fn)k(str)>0", shape("fn a<'x>(v: &'x str) {}", "rs", 0)
+    assert shape("#include <a.h>", "cpp", 0) == "k(#include)>0"
+    assert shape("SELECT id FROM t -- c", "sql", 0) == "k(SELECT)k(FROM)c(-- c)>0"
+    assert shape("--[[ a", "lua", 0) == "c(--[[ a)>1"
+    d = "$"
+    assert shape("echo " + d + "HOME " + d + "{x} # c", "sh", 0) == "k(echo)n(" + d + "HOME)n(" + d + "{x})c(# c)>0"
+    assert shape("<a href=\"x\">t</a>", "html", 0) == "k(a)t(href)s(\"x\")k(a)>0", shape("<a href=\"x\">t</a>", "html", 0)
+    assert shape("<script>", "html", 0) == "k(script)>3000"
+    assert shape("let a", "html", 3000) == "k(let)>3000"
+    assert shape("</script>", "html", 3000) == "k(script)>0"
+    assert shape(".a { color: #fff; }", "css", 0) == "t(a)f(color)n(#fff)>0", shape(".a { color: #fff; }", "css", 0)
+    assert shape("name: 'a' # c", "yaml", 0) == "f(name)s('a')c(# c)>0", shape("name: 'a' # c", "yaml", 0)
+    assert shape("\"k\": true", "json", 0) == "f(\"k\")k(true)>0"
+    assert shape("[package]", "toml", 0) == "t([package])>0"
+    assert shape("FROM node:22", "docker", 0) == "k(FROM)n(22)>0"
+    assert shape("Ação(\"é\")", "java", 0).contains("s(\"é\")")
+    assert shape("qualquer \"texto\" 12 # c", "plain", 0) == "s(\"texto\")n(12)c(# c)>0"
+    assert shape("# T", "md", 0) == "k(# T)>0"
+    inside = markdown_state()
+    assert shape("const a = 1", "md", inside) == "k(const)n(1)>${inside}"
+    assert shape("```", "md", inside) == "c(```)>0"
+    for lang in fences() { _s = shape("if x == \"y\" { # // /* <a> }", lang, 0) }
+    assert lang_from_path("a/Dockerfile") == "docker" && lang_from_path("x.tsx") == "tsx" && lang_from_path("x.unknown") == "plain"
+}
+
+func int markdown_state() {
+    return advance("```ts", spec("md"), 0)
+}
+
+test "states follow edits" {
+    mut cache = fresh()
+    mut lines = ["a /*", "b", "c */", "d"]
+    ends = states(cache, lines, "js", 4)
+    assert before(ends, 1) == 1 && before(ends, 2) == 1 && before(ends, 3) == 0
+    lines[0] = "a"
+    again = states(cache, lines, "js", 4)
+    assert before(again, 2) == 0
 }

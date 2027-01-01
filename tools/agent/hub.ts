@@ -1,0 +1,204 @@
+/** Projects, their conversations and the bots: ~/.openbuild/projects.json and bots.json. */
+import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { home, readJson, writeJson } from "./store.js";
+
+export const ICONS = 12;
+export const COLORS = 8;
+
+type Message = { role: string; who: string; content: string; images: string; bot: string };
+type Thread = { id: string; title: string; bot: string; updated: number; messages: Message[] };
+type Project = { id: string; path: string; name: string; icon: number; color: number; hidden?: boolean; threads: Thread[] };
+export type Bot = { id: string; name: string; job: string; sprite: number; color: number; hat: number; provider: string; model: string };
+
+const projectsFile = () => path.join(home(), "projects.json");
+const botsFile = () => path.join(home(), "bots.json");
+
+const DEFAULT_BOTS: Bot[] = [
+  { id: "rivet", name: "Rivet", job: "Build features. Make small, working changes and run the checks.", sprite: 0, color: 0, hat: 1, provider: "", model: "" },
+  { id: "brasa", name: "Brasa", job: "Review code. Look for real bugs first and say how sure you are.", sprite: 1, color: 1, hat: 0, provider: "", model: "" },
+  { id: "musgo", name: "Musgo", job: "Explain patiently. Read before answering and keep it short.", sprite: 2, color: 2, hat: 0, provider: "", model: "" },
+];
+
+const loadProjects = () => readJson<{ projects?: Project[] }>(projectsFile(), {}).projects ?? [];
+const saveProjects = (projects: Project[]) => writeJson(projectsFile(), { projects });
+export const loadBots = () => readJson<{ bots?: Bot[] }>(botsFile(), {}).bots ?? DEFAULT_BOTS.map((b) => ({ ...b }));
+const saveBots = (bots: Bot[]) => writeJson(botsFile(), { bots });
+export const botById = (id: string) => loadBots().find((b) => b.id === id);
+
+function normalize(p: string) {
+  const full = path.resolve(p.replace(/^~(?=$|[\\/])/, homedir()));
+  return process.platform === "win32" ? full.toLowerCase() : full;
+}
+
+const idOf = (p: string) => createHash("sha1").update(normalize(p)).digest("hex").slice(0, 10);
+
+/** The project for a folder, created or brought back to the list. */
+function ensureProject(projects: Project[], folder: string) {
+  const id = idOf(folder);
+  let found = projects.find((p) => p.id === id);
+  if (!found) {
+    const full = path.resolve(folder.replace(/^~(?=$|[\\/])/, homedir()));
+    const seed = parseInt(id.slice(0, 6), 16);
+    found = { id, path: full, name: path.basename(full) || full, icon: seed % ICONS, color: (seed >> 4) % COLORS, threads: [] };
+    projects.push(found);
+  }
+  found.hidden = false;
+  return found;
+}
+
+/** Cells never carry the separator or a line break. */
+const cell = (v: unknown) => String(v).replace(/[¦\u0000-\u001f]+/g, " ");
+const row = (...values: unknown[]) => values.map(cell).join("¦");
+/** Message text keeps its line breaks as U+2424, which JSON leaves as it is. */
+const body = (v: string) => v.replace(/\r/g, "").replace(/\n/g, "␤").replace(/\t/g, "    ").replace(/[\u0000-\u001f]/g, " ");
+
+export type HubReply = {
+  projects: string;
+  threads: string;
+  bots: string;
+  open?: string;
+  edit?: string;
+  thread?: string;
+  messages?: string;
+  note?: string;
+};
+
+export type HubRequest = {
+  action: string;
+  workspace: string;
+  target?: string;
+  value?: string;
+  field?: string;
+  bot?: string;
+  messages?: Partial<Message>[];
+  pt?: boolean;
+};
+
+export function hub(req: HubRequest): HubReply {
+  const tr = (en: string, pt: string) => (req.pt ? pt : en);
+  const projects = loadProjects();
+  let bots = loadBots();
+  const out: Partial<HubReply> = {};
+  const target = req.target ?? "";
+  const here = idOf(req.workspace);
+  const current = () => projects.find((p) => p.id === here);
+  const byId = () => projects.find((p) => p.id === target);
+  let write = false;
+
+  switch (req.action) {
+    case "open":
+      ensureProject(projects, req.workspace);
+      write = true;
+      break;
+    case "add": {
+      const folder = (req.value ?? "").trim().replace(/^"(.*)"$/, "$1");
+      const full = path.resolve(req.workspace, folder.replace(/^~(?=$|[\\/])/, homedir()));
+      let isDir = false;
+      try { isDir = statSync(full).isDirectory(); } catch { /* missing */ }
+      if (!folder || !isDir) {
+        out.note = tr(`Not a folder: ${folder}`, `Não é uma pasta: ${folder}`);
+        break;
+      }
+      out.open = ensureProject(projects, full).path;
+      write = true;
+      break;
+    }
+    case "remove": {
+      const p = byId();
+      if (p) {
+        p.hidden = true;
+        write = true;
+        out.note = tr(`${p.name} removed from the list; its files were not touched`, `${p.name} saiu da lista; os arquivos não foram mexidos`);
+      }
+      break;
+    }
+    case "icon":
+    case "color": {
+      const p = byId();
+      if (p) {
+        if (req.action === "icon") p.icon = (p.icon + 1) % ICONS;
+        else p.color = (p.color + 1) % COLORS;
+        write = true;
+      }
+      break;
+    }
+    case "switch": {
+      const p = byId();
+      if (p) {
+        try { if (statSync(p.path).isDirectory()) out.open = p.path; } catch { /* gone */ }
+        if (!out.open) out.note = tr(`Folder not found: ${p.path}`, `Pasta não encontrada: ${p.path}`);
+      }
+      break;
+    }
+    case "save": {
+      const p = current();
+      const messages = (req.messages ?? []).map((m) => ({
+        role: String(m.role ?? "user"), who: String(m.who ?? ""), content: String(m.content ?? ""),
+        images: String(m.images ?? ""), bot: String(m.bot ?? ""),
+      }));
+      if (p && !p.hidden && target && messages.length) {
+        const title = (messages.find((m) => m.role === "user")?.content ?? "").replace(/\s+/g, " ").trim().slice(0, 48);
+        const thread: Thread = { id: target, title: title || "…", bot: req.bot ?? "", updated: Date.now(), messages };
+        p.threads = [thread, ...p.threads.filter((t) => t.id !== target)].slice(0, 50);
+        write = true;
+      }
+      break;
+    }
+    case "thread": {
+      const t = current()?.threads.find((x) => x.id === target);
+      if (t) {
+        out.thread = `${t.id}¦${cell(t.bot)}`;
+        out.messages = t.messages.map((m) => [m.role, m.who, m.bot, m.images.split("\n").join("|")].map(cell).join("¦") + "¦" + body(m.content)).join("\n");
+      }
+      break;
+    }
+    case "delthread": {
+      const p = current();
+      if (p) {
+        p.threads = p.threads.filter((t) => t.id !== target);
+        write = true;
+      }
+      break;
+    }
+    case "botnew": {
+      if (bots.length >= 12) {
+        out.note = tr("Twelve bots is the limit", "O limite é de doze bots");
+        break;
+      }
+      let n = bots.length + 1;
+      while (bots.some((b) => b.id === `bot${n}`)) n++;
+      bots.push({ id: `bot${n}`, name: `Bot ${n}`, job: "", sprite: n % 8, color: n % COLORS, hat: 0, provider: "", model: "" });
+      saveBots(bots);
+      out.edit = `bot${n}`;
+      break;
+    }
+    case "botset": {
+      const b = bots.find((x) => x.id === target);
+      const value = req.value ?? "";
+      if (!b) break;
+      if (req.field === "name" && value.trim()) b.name = value.trim().slice(0, 24);
+      else if (req.field === "job") b.job = value.trim().slice(0, 1500);
+      else if (req.field === "provider") { b.provider = value; b.model = ""; }
+      else if (req.field === "model") b.model = value;
+      else if (req.field === "sprite" || req.field === "color" || req.field === "hat") b[req.field] = Math.max(0, Number(value) || 0) % (req.field === "hat" ? 7 : 8);
+      saveBots(bots);
+      break;
+    }
+    case "botdel":
+      bots = bots.filter((b) => b.id !== target);
+      saveBots(bots);
+      break;
+  }
+  if (write) saveProjects(projects);
+
+  const shown = projects.filter((p) => !p.hidden);
+  return {
+    ...out,
+    projects: shown.map((p) => row(p.id, p.name, p.path, p.icon, p.color, p.id === here ? 1 : 0, p.threads.length)).join("\n"),
+    threads: (shown.find((p) => p.id === here)?.threads ?? []).slice(0, 8).map((t) => row(t.id, t.bot, t.title)).join("\n"),
+    bots: bots.map((b) => row(b.id, b.name, b.sprite, b.color, b.hat, b.provider, b.model, b.job)).join("\n"),
+  };
+}

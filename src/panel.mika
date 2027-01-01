@@ -1,32 +1,71 @@
-// Painel AGENTS: nova conversa, provedores e modelos.
+// Barra lateral: conversa nova, projetos com as suas conversas, bots, provedores e modelos.
 import i18n from "./i18n.mika"
 import providers from "./providers.mika"
+import layout from "./layout.mika"
+import util from "./util.mika"
 import { AppState } from "./state.mika"
 
 pub class Row {
     text: string
     kind: string
     index: int
+    /// Linha dentro do item; só a 0 é selecionada pelo teclado.
+    sub: int
+    /// Um par de linhas de pontos desenhado a partir da coluna 2, e a sua cor.
+    art: string
+    color: int
+}
+
+func Row plain(text: string, kind: string, index: int) {
+    return Row { text: text, kind: kind, index: index, sub: 0, art: "", color: 0 }
+}
+
+/// `text` na esquerda e `mark` encostado na direita.
+func string ends(text: string, mark: string, width: int) {
+    room = width - util.width_of(mark) - 3
+    return util.pad_right(text, max(room, 1)) + " " + mark
 }
 
 pub func Vec<Row> rows(st: AppState) {
     mut out: Vec<Row> = []
-    out.push(Row { text: i18n.t(st.pt, "+ New chat", "+ Nova conversa"), kind: "new", index: 0 })
-    out.push(Row { text: "", kind: "space", index: 0 })
-    out.push(Row { text: i18n.t(st.pt, "PROVIDER", "PROVEDOR"), kind: "title", index: 0 })
-    for i in 0..st.catalog.ids.len() {
-        mark = i == st.provider_sel ? "● " : "○ "
-        out.push(Row { text: mark + st.catalog.labels[i], kind: "provider", index: i })
-        if st.catalog.ids[i] == "grok_build" && st.harness.account != "" {
-            out.push(Row { text: "  ↳ " + st.harness.account, kind: "title", index: 0 })
+    pt = st.pt
+    hub = st.ux.hub
+    width = layout.of(st.ux.screen_w, st.ux.screen_h, st.left_collapsed, st.right_collapsed, st.ux.left_w, st.ux.right_w).left
+    out.push(plain(i18n.t(pt, "+ New chat", "+ Nova conversa"), "new", 0))
+    out.push(plain("", "space", 0))
+    out.push(plain(ends(i18n.t(pt, "PROJECTS", "PROJETOS"), "+", width), "addproject", 0))
+    for i in 0..hub.projects.len() {
+        p = hub.projects[i]
+        out.push(Row { text: ends("  " + p.name, "×", width), kind: "project", index: i, sub: 0, art: "", color: 0 })
+        if !p.active { continue }
+        for j in 0..hub.threads.len() {
+            t = hub.threads[j]
+            mark = t.id == hub.thread ? "▸ " : "· "
+            out.push(plain(ends("  " + mark + t.title, "×", width), "thread", j))
         }
     }
-    out.push(Row { text: "", kind: "space", index: 0 })
-    out.push(Row { text: i18n.t(st.pt, "MODEL", "MODELO"), kind: "title", index: 0 })
+    out.push(plain("", "space", 0))
+    out.push(plain(ends("BOTS", "+", width), "addbot", 0))
+    for i in 0..hub.bots.len() {
+        b = hub.bots[i]
+        mark = b.id == hub.bot ? " ●" : ""
+        out.push(Row { text: ends("    " + b.name + mark, "…", width), kind: "bot", index: i, sub: 0, art: "", color: b.color })
+    }
+    out.push(plain("", "space", 0))
+    out.push(plain(i18n.t(pt, "PROVIDER", "PROVEDOR"), "title", 0))
+    for i in 0..st.catalog.ids.len() {
+        mark = i == st.provider_sel ? "● " : "○ "
+        out.push(plain(mark + st.catalog.labels[i], "provider", i))
+        if st.catalog.ids[i] == "grok_build" && st.harness.account != "" {
+            out.push(plain("  ↳ " + st.harness.account, "title", 0))
+        }
+    }
+    out.push(plain("", "space", 0))
+    out.push(plain(i18n.t(pt, "MODEL", "MODELO"), "title", 0))
     models = providers.models_for(st.catalog, st.provider_sel)
     for i in 0..models.len() {
         mark = i == st.model_sel ? "● " : "○ "
-        out.push(Row { text: mark + models[i], kind: "model", index: i })
+        out.push(plain(mark + models[i], "model", i))
     }
     return out
 }

@@ -2,7 +2,6 @@ import platform from "./platform.mika"
 import { Terminal } from @terminal
 import { now_ms } from @std
 import theme from "./theme.mika"
-import grok_theme from "./grok_theme.mika"
 import highlight from "./highlight.mika"
 import util from "./util.mika"
 import layout from "./layout.mika"
@@ -16,6 +15,9 @@ import ed from "./editor.mika"
 import finder from "./finder.mika"
 import data from "./data.mika"
 import motion from "./motion.mika"
+import pixels from "./pixels.mika"
+import hub from "./hub.mika"
+import hubstate from "./hubstate.mika"
 import {
     AppState,
     VIEW_WORKSPACE,
@@ -33,10 +35,6 @@ import {
     PANE_FILES,
 } from "./state.mika"
 
-const HOVER_BG: int = 19739706
-const SELECT_BG: int = 19278402
-const LINE_BG: int = 18753336
-const GUIDE_FG: int = 20199262
 
 func void put(term: Terminal, row: int, col: int, text: string, fg: int, bg: int, flags: int) {
     _ = term.cursor_to(row, col)
@@ -49,9 +47,22 @@ func bool hovered(st: AppState, row: int, col: int, width: int) {
 
 /// Uma linha de lista: preenche a largura e destaca seleção e mouse.
 func void item(term: Terminal, st: AppState, row: int, col: int, width: int, text: string, fg: int, selected: bool) {
-    mut bg = selected ? SELECT_BG : -1
-    if hovered(st, row, col, width) && !st.palette_open { bg = HOVER_BG }
+    mut bg = selected ? theme.Palette::current().select : -1
+    if hovered(st, row, col, width) && !st.palette_open { bg = theme.Palette::current().hover }
     put(term, row, col, util.pad_right(text.replace("\t", " "), width), fg, bg, selected ? 1 : 0)
+}
+
+/// Um tema na lista das configurações, com a amostra das suas cores.
+func void theme_row(term: Terminal, st: AppState, row: int, col: int, width: int, label: string, index: int, selected: bool) {
+    p = theme.Palette::current()
+    sample = theme.of(index)
+    item(term, st, row, col, width, label, p.text, selected)
+    if width < 34 { return }
+    put(term, row, col + 22, " Aa ", sample.text, sample.bg, 1)
+    _ = term.styled("  ", -1, sample.accent, 0)
+    _ = term.styled("  ", -1, sample.mocida, 0)
+    _ = term.styled("  ", -1, sample.ok, 0)
+    _ = term.styled("  ", -1, sample.warn, 0)
 }
 
 /// O editor inteiro. O que é igual em todas as linhas é calculado uma vez;
@@ -73,8 +84,10 @@ func void editor_rows(term: Terminal, st: AppState, lay: layout.Layout) {
         last_picked = s.r2
         picked = "${s.r1}.${s.c1}.${s.r2}.${s.c2}"
     }
-    shape = "E${lay.center_x}.${lay.center}.${st.editor.scroll_col}." + st.editor.language
+    shape = "E${theme.active()}.${lay.center_x}.${lay.center}.${st.editor.scroll_col}." + st.editor.language
     count = st.editor.lines.len()
+    // Comentários e textos de várias linhas: o estado em que cada linha começa.
+    ends = highlight.states(st.ux.colored, st.editor.lines, st.editor.language, top_line + lay.rows)
     for i in 0..lay.rows {
         index = top_line + i
         mark = index < marks ? finder.diag_color(st, index) : -1
@@ -83,36 +96,42 @@ func void editor_rows(term: Terminal, st: AppState, lay: layout.Layout) {
         if thumb { key = key + "t" }
         if index == cursor { key = key + "c" }
         if mark >= 0 { key = key + "m${mark}" }
+        state = highlight.before(ends, index)
+        if state != 0 { key = key + "q${state}" }
         if index >= first_picked && index <= last_picked { key = key + "s" + picked }
         if index < count { key = key + "|" + st.editor.lines[index] }
         if term.reuse_at(key, layout.ROW_BODY + i) == 0 {
-            bg = index == cursor ? LINE_BG : -1
-            paint_editor_row(term, st, lay, layout.ROW_BODY + i, index, bg, mark, thumb)
+            bg = index == cursor ? theme.Palette::current().line : -1
+            paint_editor_row(term, st, lay, layout.ROW_BODY + i, index, bg, mark, thumb, state)
             _ = term.keep()
         }
     }
 }
 
-func void paint_editor_row(term: Terminal, st: AppState, lay: layout.Layout, row: int, index: int, bg: int, mark: int, thumb: bool) {
-    p = theme.Palette::grok()
+func void paint_editor_row(term: Terminal, st: AppState, lay: layout.Layout, row: int, index: int, bg: int, mark: int, thumb: bool, state: int) {
+    p = theme.Palette::current()
     buf = st.editor
     width = lay.center - layout.GUTTER - 1
     current = index == buf.cursor_row
     put(term, row, lay.center_x + lay.center - 1, thumb ? "┃" : " ", p.muted, -1, 0)
+    if index >= buf.lines.len() {
+        put(term, row, lay.center_x, util.pad_right("", lay.center - 1), p.text, -1, 0)
+        return
+    }
     line = buf.lines[index].replace("\t", " ")
     from = util.byte_of_col(line, buf.scroll_col)
     rest = line.slice(from, line.byte_len())
     shown = rest.slice(0, util.byte_of_col(rest, width))
     number = util.pad_right("", layout.GUTTER - 2 - "${index + 1}".byte_len()) + "${index + 1}" + "  "
-    put(term, row, lay.center_x, number, mark >= 0 ? mark : (current ? p.accent : grok_theme.line_no_fg()), bg, current || mark >= 0 ? 1 : 0)
+    put(term, row, lay.center_x, number, mark >= 0 ? mark : (current ? p.accent : p.gutter), bg, current || mark >= 0 ? 1 : 0)
     if mark >= 0 { put(term, row, lay.center_x, "●", mark, bg, 1) }
     mut indent = 0
     while indent < shown.byte_len() && shown.byte_at(indent) == 32 { indent += 1 }
     mut guides = ""
     for i in 0..indent { guides = guides + ((i + buf.scroll_col) % 4 == 0 ? "│" : " ") }
     _ = term.cursor_to(row, lay.center_x + layout.GUTTER)
-    if indent > 0 { _ = term.styled(guides, GUIDE_FG, bg, 0) }
-    highlight.paint_line(term, st.ux.colored, index, shown.slice(indent, shown.byte_len()), buf.language, bg)
+    if indent > 0 { _ = term.styled(guides, theme.Palette::current().guide, bg, 0) }
+    highlight.paint_span(term, st.ux.colored, index, line, buf.language, state, from + indent, from + shown.byte_len(), bg)
     used = util.width_of(shown)
     if used < width { _ = term.styled(util.pad_right("", width - used), p.text, bg, 0) }
     if !ed.has_selection(buf) { return }
@@ -127,12 +146,12 @@ func void paint_editor_row(term: Terminal, st: AppState, lay: layout.Layout, row
     padded = util.pad_right(shown, width)
     first = util.byte_of_col(padded, a)
     part = padded.slice(first, util.byte_of_col(padded, b))
-    put(term, row, lay.center_x + layout.GUTTER + a, part, p.text, SELECT_BG, 0)
+    put(term, row, lay.center_x + layout.GUTTER + a, part, p.text, theme.Palette::current().select, 0)
 }
 
 /// A sugestão em cinza a partir do cursor; Tab aceita.
 func void draw_ghost(term: Terminal, st: AppState, lay: layout.Layout) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     buf = st.editor
     if buf.path != st.ux.ghost_path || buf.cursor_row < buf.scroll_row { return }
     line = buf.lines[buf.cursor_row].replace("\t", " ")
@@ -167,9 +186,9 @@ func void frame(term: Terminal, col: int, row: int, width: int, rows: int, title
 
 /// O texto de um campo, com a dica quando está vazio.
 func void input(term: Terminal, row: int, col: int, width: int, f: field.Field, hint: string) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     if f.text == "" { put(term, row, col, util.pad_right(hint, width), p.muted, -1, 2) }
-    else { put(term, row, col, util.pad_right(field.visible(f, width), width), p.text, f.all ? SELECT_BG : -1, 0) }
+    else { put(term, row, col, util.pad_right(field.visible(f, width), width), p.text, f.all ? theme.Palette::current().select : -1, 0) }
 }
 
 /// Largura útil de um campo dentro da caixa do centro.
@@ -185,7 +204,9 @@ pub func string chat_header(st: AppState) {
     mut mode = i18n.t(st.pt, "ask before changes", "pergunta antes de mudar")
     if st.harness.mode == "plan" { mode = i18n.t(st.pt, "plan (read only)", "plano (só leitura)") }
     if st.harness.mode == "auto" { mode = i18n.t(st.pt, "auto (no prompts)", "automático (sem perguntar)") }
-    return " " + icons.agent(st.nerd) + st.catalog.labels[pi] + " · " + model + " · " + mode + "  ⇧Tab"
+    bot = hubstate.bot_at(st.ux.hub, st.ux.hub.bot)
+    who = bot < 0 ? "" : st.ux.hub.bots[bot].name + " · "
+    return " " + icons.agent(st.nerd) + who + st.catalog.labels[pi] + " · " + model + " · " + mode + "  ⇧Tab"
 }
 
 /// As abas cujas linhas vêm do harness.
@@ -203,6 +224,13 @@ pub func Vec<string> panel_rows(st: AppState) {
     mut out: Vec<string> = []
     pt = st.pt
     if st.view == VIEW_SETTINGS {
+        out.push("h¦¦" + i18n.t(pt, "THEME  · move to preview, Enter keeps", "TEMA  · passe para ver, Enter mantém"))
+        for i in 0..theme.THEMES {
+            mark = i == st.ux.picked ? "● " : "○ "
+            kind = theme.id(i) == "terminal" ? "auto" : (theme.light(i) ? i18n.t(pt, "light", "claro") : i18n.t(pt, "dark", "escuro"))
+            out.push("t¦theme:" + theme.id(i) + "¦" + mark + util.pad_right(theme.name(i), 10) + kind)
+        }
+        out.push("h¦¦")
         icon_text = st.icons_mode + (st.nerd ? " (Nerd Font)" : i18n.t(pt, " (no Nerd Font found)", " (sem Nerd Font)"))
         out.push("h¦¦" + i18n.t(pt, "APPEARANCE", "APARÊNCIA"))
         out.push("a¦ui:lang¦" + i18n.t(pt, "Language: English   → Português", "Idioma: Português   → English"))
@@ -231,6 +259,75 @@ pub func Vec<string> panel_rows(st: AppState) {
     return out
 }
 
+/// Quantas linhas a cena ocupa no começo da tela inicial (0 se não couber).
+pub func int scene_rows(st: AppState) {
+    if st.view != VIEW_WORKSPACE || st.editor.path != "" { return 0 }
+    room = st.body_rows - 10
+    return room < 6 || st.edit_width < 30 ? 0 : min(room, 10) + 1
+}
+
+/// O glifo do bot; trabalhando, ele troca de desenho e pisca a cor.
+func void face(term: Terminal, st: AppState, row: int, col: int, index: int, bg: int, working: bool) {
+    if index < 0 || index >= st.ux.hub.bots.len() { return }
+    bot = st.ux.hub.bots[index]
+    frame = working ? now_ms() / 240 : 0
+    _ = term.cursor_to(row, col)
+    _ = term.styled(pixels.glyph(bot.sprite, st.nerd, frame), pixels.tint(bot.color), bg, frame % 2 == 1 ? 1 : 0)
+}
+
+/// A cena do carregamento na tela inicial; parada depois de pronto.
+func void draw_scene(term: Terminal, st: AppState, lay: layout.Layout) {
+    rows = scene_rows(st) - 1
+    if rows <= 0 { return }
+    p = theme.Palette::current()
+    wide = min(lay.center - 4, 32)
+    now = st.ux.boot < 100 ? now_ms() : st.ux.done_at
+    col = lay.center_x + (lay.center - wide) / 2
+    motion.scene(term, layout.ROW_BODY, col, st.ux.scene, wide, rows, now - st.ux.boot_at, st.ux.boot)
+
+    motion.caption(term, layout.ROW_BODY + rows, lay.center, lay.center_x, st.ux.scene, st.pt, i18n.t(st.pt, "loading agent", "carregando agente"), st.ux.boot)
+}
+
+/// O estúdio no painel do meio: o bot e seus campos, ou um projeto novo.
+func void draw_studio(term: Terminal, st: AppState, lay: layout.Layout) {
+    p = theme.Palette::current()
+    x = lay.center_x
+    w = lay.center
+    for i in 0..lay.rows { put(term, layout.ROW_BODY + i, x, util.pad_right("", w), p.text, -1, 0) }
+    if st.ux.hub.studio == "add" {
+        put(term, layout.ROW_BODY + 1, x + 1, util.clip_ascii(i18n.t(st.pt, "Add a project", "Adicionar projeto"), w - 2), p.accent, -1, 1)
+        put(term, layout.ROW_BODY + 2, x + 1, util.clip_ascii(i18n.t(st.pt, "Type or paste the folder path. Enter adds, Esc closes.", "Digite ou cole o caminho da pasta. Enter adiciona, Esc fecha."), w - 2), p.muted, -1, 0)
+        frame(term, x, layout.ROW_BODY + 3, w - 1, 1, i18n.t(st.pt, " folder ", " pasta "), p.accent)
+        input(term, layout.ROW_BODY + 4, x + 2, w - 5, st.ux.hub.input, "C:\\Users\\…")
+        return
+    }
+    at = hubstate.bot_at(st.ux.hub, st.ux.hub.studio)
+    if at < 0 { return }
+    bot = st.ux.hub.bots[at]
+    put(term, layout.ROW_BODY, x, util.pad_right(util.clip_ascii(" " + bot.name + i18n.t(st.pt, "   ↑↓ choose · ←→ change · Enter edit · Esc close", "   ↑↓ escolher · ←→ mudar · Enter editar · Esc fechar"), w), w), p.banner_fg, p.banner_bg, 1)
+    top = studio_top(lay)
+    face(term, st, layout.ROW_BODY + 2, x + 2, at, -1, false)
+    list = hub.entries(st)
+    for i in 0..list.len() {
+        row = layout.ROW_BODY + top + i
+        if top + i >= lay.rows { break }
+        entry = list[i]
+        if st.ux.hub.ask == entry.key {
+            put(term, row, x + 1, "› ", p.accent, -1, 1)
+            input(term, row, x + 3, w - 5, st.ux.hub.input, "…")
+        } else {
+            mut fg = entry.key == "delete" ? p.err : (entry.key == "use" ? p.ok : p.text)
+            if entry.key == "color" { fg = pixels.tint(bot.color) }
+            item(term, st, row, x, w, " " + util.clip_ascii(entry.label, w - 2), fg, i == st.ux.hub.row)
+        }
+    }
+}
+
+/// A linha do corpo em que começam os campos do estúdio.
+pub func int studio_top(lay: layout.Layout) {
+    return 4
+}
+
 /// Linhas clicáveis da vista central (as que não são editor nem chat).
 pub func Vec<string> center_lines(st: AppState) {
     pt = st.pt
@@ -249,6 +346,8 @@ pub func Vec<string> center_lines(st: AppState) {
         out.push(st.discord_line)
         return out
     }
+    // O espaço da cena do carregamento, desenhada por cima.
+    for _i in 0..scene_rows(st) { out.push("") }
     out.push("")
     out.push("  █▀█ █▀█ █▀▀ █▄ █ █▄▄ █ █ █ █   █▀▄")
     out.push("  █▄█ █▀▀ ██▄ █ ▀█ █▄█ █▄█ █ █▄▄ █▄▀")
@@ -269,7 +368,7 @@ pub func Vec<chat.Line> transcript(st: AppState, width: int) {
         if body == "" { body = i18n.t(st.pt, "thinking…", "pensando…") }
         body = body + "\n" + motion.spinner(now_ms() / 90) + " " + motion.elapsed(st.ux.think_at) + "  " + motion.conveyor(16)
     }
-    return chat.layout(st.messages, who, body, width)
+    return chat.layout(st.messages, who, body, st.ux.hub, width)
 }
 
 /// Primeiro resultado visível da busca.
@@ -279,7 +378,7 @@ pub func int search_first(st: AppState, lay: layout.Layout) {
 
 /// O que o painel do meio mostra, calculado uma vez por quadro e não por linha.
 func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row: int, i: int, chat_lines: Vec<chat.Line>, panel_lines: Vec<string>, home_lines: Vec<string>) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     x = lay.center_x
     w = lay.center
     if st.view == VIEW_AGENT_CHAT {
@@ -314,6 +413,12 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
                 else if st.thinking && line.text.contains("▒") { fg = motion.gradient((now_ms() / 30) % 100) }
                 if line.image != "" { fg = p.mocida }
                 put(term, row, x, util.pad_right(" " + line.text, w), fg, -1, line.head ? 1 : 0)
+                if line.code != "" {
+                    // O código começa depois da margem, que já saiu acima.
+                    _ = term.cursor_to(row, x + 1 + line.state_col)
+                    highlight.paint_span(term, st.ux.colored, 300 + i, line.text, line.code, line.state, line.state_col, line.text.byte_len(), -1)
+                }
+                if line.face >= 0 { face(term, st, row, x + 1, line.face, -1, st.thinking && at >= lines.len() - 3) }
             } else {
                 empty_hint = lines.len() == 0 && i == 2 ? i18n.t(st.pt, "  Pick a provider and model on the left, then type below.", "  Escolha provedor e modelo à esquerda e digite abaixo.") : ""
                 put(term, row, x, util.pad_right(empty_hint, w), p.muted, -1, 2)
@@ -351,14 +456,25 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
         parts = util.split_tabs(at < rows.len() ? rows[at] : "")
         kind = parts[0]
         label = " " + parts[2]
-        if kind == "i" || kind == "a" { item(term, st, row, x, w, label, kind == "a" ? p.mocida : p.text, at == st.ux.row_sel) }
+        if kind == "t" { theme_row(term, st, row, x, w, label, theme.find(parts[1].slice(6, parts[1].byte_len())), at == st.ux.row_sel) }
+        else if kind == "i" || kind == "a" { item(term, st, row, x, w, label, kind == "a" ? p.mocida : p.text, at == st.ux.row_sel) }
         else {
             // g, w and e are limit bars: fine, close and over.
             mut fg = kind == "h" ? p.accent : p.muted
             if kind == "g" { fg = p.ok }
             else if kind == "w" { fg = p.warn }
             else if kind == "e" { fg = p.err }
-            put(term, row, x, util.pad_right(util.clip_ascii(label, w), w), fg, -1, kind == "h" ? 1 : 0)
+            // Títulos ganham um fio até a margem.
+            mut shown = util.clip_ascii(label, w)
+            if kind == "h" && parts[2] != "" {
+                shown = util.clip_ascii(label + " ", w)
+                mut rule = ""
+                for _i in util.width_of(shown)..max(w - 1, 0) { rule = rule + "─" }
+                put(term, row, x, shown, fg, -1, 1)
+                _ = term.styled(util.pad_right(rule, w - util.width_of(shown)), p.border, -1, 0)
+                return
+            }
+            put(term, row, x, util.pad_right(shown, w), fg, -1, kind == "h" ? 1 : 0)
         }
         return
     }
@@ -374,7 +490,7 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
 
 /// A caixa com o tipo e a descrição, perto do ponto.
 func void draw_popup(term: Terminal, st: AppState, lay: layout.Layout) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     mut inner = 12
     for line in st.ux.popup { inner = max(inner, util.width_of(line)) }
     inner = min(inner, lay.w - 6)
@@ -420,7 +536,7 @@ func void place_cursor(term: Terminal, st: AppState, lay: layout.Layout) {
 }
 
 func void file_row(term: Terminal, st: AppState, lay: layout.Layout, row: int, at: int) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     x = lay.right_x
     width = lay.right
     if at >= st.files.len() {
@@ -449,8 +565,8 @@ func void file_row(term: Terminal, st: AppState, lay: layout.Layout, row: int, a
     if mark == "M" || mark == "●" { fg = p.warn }
     else if mark == "U" || mark == "A" { fg = p.ok }
     else if mark == "D" { fg = p.err }
-    mut bg = selected ? SELECT_BG : -1
-    if hovered(st, row, x, width) && !st.palette_open { bg = HOVER_BG }
+    mut bg = selected ? theme.Palette::current().select : -1
+    if hovered(st, row, x, width) && !st.palette_open { bg = theme.Palette::current().hover }
     start = indent.byte_len()
     after = start + util.width_of(icon.glyph) + 1
     put(term, row, x, util.clip_ascii(indent, width), p.text, bg, 0)
@@ -477,7 +593,7 @@ func void draw_picture(term: Terminal, rows: Vec<string>, row: int, col: int, ma
 
 /// Imagens anexadas, por cima do fim da conversa.
 func void draw_attachments(term: Terminal, st: AppState, lay: layout.Layout) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     m = st.ux.media
     if m.attach.len() == 0 || st.view != VIEW_AGENT_CHAT { return }
     height = m.thumb.len() + 1
@@ -491,7 +607,7 @@ func void draw_attachments(term: Terminal, st: AppState, lay: layout.Layout) {
 
 /// O visualizador de artifacts e imagens ocupa o painel do meio.
 func void draw_viewer(term: Terminal, st: AppState, lay: layout.Layout) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     m = st.ux.media
     x = lay.center_x
     w = lay.center
@@ -502,10 +618,14 @@ func void draw_viewer(term: Terminal, st: AppState, lay: layout.Layout) {
         wide = m.rows.len() > 0 ? m.rows[0].byte_len() / 12 : 0
         draw_picture(term, m.rows, layout.ROW_BODY + 2, x + max((w - wide) / 2, 0), lay.rows - 4)
     } else {
+        lang = highlight.lang_from_path(m.path)
+        ends = highlight.states(st.ux.peek, m.rows, lang, m.top + lay.rows - 4)
         for i in 0..lay.rows - 4 {
             at = m.top + i
             if at >= m.rows.len() { break }
-            put(term, layout.ROW_BODY + 2 + i, x + 1, util.clip_ascii(m.rows[at], w - 2), p.text, -1, 0)
+            _ = term.cursor_to(layout.ROW_BODY + 2 + i, x + 1)
+            shown = util.clip_ascii(m.rows[at], w - 2)
+            highlight.paint_span(term, st.ux.peek, i, shown, lang, highlight.before(ends, at), 0, shown.byte_len(), -1)
         }
     }
     mut keys = i18n.t(st.pt, "O open · C path · A attach · E edit · ←→ · D del · Esc", "O abrir · C caminho · A anexar · E editar · ←→ · D apagar · Esc")
@@ -520,13 +640,20 @@ func int pointed(st: AppState, col: int, width: int) {
 }
 
 func void left_column(term: Terminal, st: AppState, lay: layout.Layout, side: Vec<panel.Row>) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     edge = st.ux.drag == 1 || st.hover_col == lay.left + 1 ? p.accent : p.border
     focused = st.focus_pane == PANE_AGENTS
-    mut key = "L${lay.rows}.${lay.left}.${st.agent_sel}.${focused}.${pointed(st, 1, lay.left)}.${edge}"
+    mut key = "L${theme.active()}.${lay.rows}.${lay.left}.${st.agent_sel}.${focused}.${pointed(st, 1, lay.left)}.${edge}.${st.ux.hub.bot}"
     for i in 0..lay.rows {
         at = st.agent_scroll + i
-        if at < side.len() { key = key + "\n" + side[at].kind + side[at].text }
+        if at < side.len() {
+            key = key + "\n" + side[at].kind + side[at].text + "${side[at].color}.${st.nerd}"
+            // Só a expressão de um bot muda com o tempo.
+            if side[at].kind == "bot" {
+                busy = st.thinking && st.ux.hub.bots[side[at].index].id == st.ux.hub.bot
+                key = key + "${busy ? (now_ms() / 240) % 2 : 0}.${st.ux.hub.bots[side[at].index].sprite}"
+            }
+        }
     }
     if term.reuse(key) != 0 { return }
     for i in 0..lay.rows {
@@ -535,23 +662,38 @@ func void left_column(term: Terminal, st: AppState, lay: layout.Layout, side: Ve
         mut text = ""
         mut fg = p.text
         mut kind = "space"
+        mut selected = false
         if at < side.len() {
-            text = " " + side[at].text
-            kind = side[at].kind
-        }
-        if kind == "title" { fg = p.muted }
-        if kind == "new" { fg = p.ok }
+            entry = side[at]
+            text = " " + entry.text
+            kind = entry.kind
+            selected = focused && at - entry.sub == st.agent_sel
+            if kind == "title" || kind == "addproject" || kind == "addbot" { fg = p.muted }
+            if kind == "thread" { fg = p.muted }
+            if kind == "new" { fg = p.ok }
+                    }
         if kind == "space" || kind == "title" { put(term, row, 1, util.pad_right(text, lay.left), fg, -1, 1) }
-        else { item(term, st, row, 1, lay.left, text, fg, at == st.agent_sel && focused) }
+        else { item(term, st, row, 1, lay.left, text, fg, selected) }
+        // O botão da linha (+, × ou …) acende quando o mouse está nele.
+        if at < side.len() && hovered(st, row, lay.left - 4, 4) && !st.palette_open {
+            glyph = kind == "addproject" || kind == "addbot" ? "+" : (kind == "bot" ? "…" : (kind == "project" || kind == "thread" ? "×" : ""))
+            if glyph != "" { put(term, row, lay.left - 4, " " + glyph + " ", 16777216 + 16777215, 16777216 + 3900150, 1) }
+        }
+        if at < side.len() && (kind == "project" || kind == "bot") && lay.left >= 12 {
+            mut bg = selected ? theme.Palette::current().select : -1
+            if hovered(st, row, 1, lay.left) && !st.palette_open { bg = theme.Palette::current().hover }
+            if kind == "bot" { face(term, st, row, 2, side[at].index, bg, st.thinking && st.ux.hub.bots[side[at].index].id == st.ux.hub.bot) }
+        }
+        if at < side.len() && side[at].kind == "project" && st.ux.hub.projects[side[at].index].active { put(term, row, 1, "▌", p.accent, -1, 0) }
         put(term, row, lay.left + 1, "│", edge, -1, 0)
     }
     _ = term.keep()
 }
 
 func void right_column(term: Terminal, st: AppState, lay: layout.Layout) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     edge = st.ux.drag == 2 || st.hover_col == lay.right_x - 1 ? p.accent : p.border
-    mut key = "F${lay.rows}.${lay.right_x}.${lay.right}.${st.file_sel}.${pointed(st, lay.right_x, lay.right)}.${edge}.${st.nerd}"
+    mut key = "F${theme.active()}.${lay.rows}.${lay.right_x}.${lay.right}.${st.file_sel}.${pointed(st, lay.right_x, lay.right)}.${edge}.${st.nerd}"
     for j in 0..st.git_paths.len() { key = key + st.git_codes[j] + st.git_paths[j] }
     for i in 0..lay.rows {
         at = st.file_scroll + i
@@ -581,7 +723,7 @@ pub func string meter_text(st: AppState) {
 }
 
 func void usage_meter(term: Terminal, st: AppState, w: int, row: int) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     h = st.harness
     text = meter_text(st)
     size = util.width_of(text)
@@ -593,11 +735,11 @@ func void usage_meter(term: Terminal, st: AppState, w: int, row: int) {
         used = h.today
         total = h.limit
     }
-    put(term, row, w - size, text, motion.level_color(used, total), st.view == VIEW_USAGE ? SELECT_BG : p.panel, 1)
+    put(term, row, w - size, text, motion.level_color(used, total), st.view == VIEW_USAGE ? theme.Palette::current().select : p.panel, 1)
 }
 
 pub func void draw(st: AppState, term: Terminal) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     w = term.width()
     h = term.height()
     _ = term.hide_cursor()
@@ -616,8 +758,8 @@ pub func void draw(st: AppState, term: Terminal) {
     put(term, 1, 1, util.pad_right(head, first_button - 1), p.banner_fg, p.banner_bg, 1)
     for i in 0..labels.len() {
         col = layout.view_col(w, i, st.pt)
-        mut bg = i == st.view ? SELECT_BG : p.banner_bg
-        if hovered(st, 1, col, labels[i].byte_len()) { bg = HOVER_BG }
+        mut bg = i == st.view ? theme.Palette::current().select : p.banner_bg
+        if hovered(st, 1, col, labels[i].byte_len()) { bg = theme.Palette::current().hover }
         put(term, 1, col, labels[i], i == st.view ? p.accent : p.banner_fg, bg, 1)
     }
 
@@ -627,8 +769,8 @@ pub func void draw(st: AppState, term: Terminal) {
         size = util.width_of(label)
         if col + size > w { break }
         active = st.editor.path == path && st.view == VIEW_WORKSPACE
-        mut bg = active ? SELECT_BG : p.panel
-        if hovered(st, 2, col, size) { bg = HOVER_BG }
+        mut bg = active ? theme.Palette::current().select : p.panel
+        if hovered(st, 2, col, size) { bg = theme.Palette::current().hover }
         mut shown = label
         if active && st.editor.modified { shown = label.replace("×", "●") }
         put(term, 2, col, shown, active ? p.accent : p.muted, bg, 0)
@@ -662,9 +804,11 @@ pub func void draw(st: AppState, term: Terminal) {
     if st.view == VIEW_WORKSPACE && st.editor.path != "" { editor_rows(term, st, lay) }
     else { for i in 0..lay.rows { draw_center_row(term, st, lay, layout.ROW_BODY + i, i, chat_lines, panel_lines, home_lines) } }
     if !st.right_collapsed { right_column(term, st, lay) }
+    draw_scene(term, st, lay)
 
 
-    if st.ux.media.path != "" { draw_viewer(term, st, lay) }
+    if st.ux.hub.studio != "" { draw_studio(term, st, lay) }
+    else if st.ux.media.path != "" { draw_viewer(term, st, lay) }
     else { draw_attachments(term, st, lay) }
 
     note = finder.diag_at(st, st.editor.cursor_row)
@@ -684,6 +828,13 @@ pub func void draw(st: AppState, term: Terminal) {
     if st.ux.ghost != "" && !st.palette_open && st.view == VIEW_WORKSPACE { draw_ghost(term, st, lay) }
     if st.lsp.completion_open && !st.palette_open && st.view == VIEW_WORKSPACE { finder.draw_completion(term, st, lay) }
     if st.palette_open { finder.draw(term, st, lay) }
-    if st.ux.media.path == "" || st.palette_open { place_cursor(term, st, lay) }
+    if (st.ux.media.path == "" && st.ux.hub.studio == "") || st.palette_open { place_cursor(term, st, lay) }
+    else if st.ux.hub.ask != "" {
+        // O cursor do campo do estúdio.
+        at_row = st.ux.hub.studio == "add" ? 4 : studio_top(lay) + st.ux.hub.row
+        at_col = st.ux.hub.studio == "add" ? 2 : 3
+        _ = term.cursor_to(layout.ROW_BODY + at_row, lay.center_x + at_col + field.cursor_x(st.ux.hub.input, lay.center - 5))
+        _ = term.show_cursor()
+    }
     _ = term.flush()
 }

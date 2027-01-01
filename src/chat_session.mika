@@ -4,11 +4,6 @@ import { env, proc_write_line, proc_try_stdout, proc_alive, proc_kill } from @st
 import jsonline from "./jsonline.mika"
 import util from "./util.mika"
 
-func string tsx_runner() {
-    root = util.openbuild_root()
-    return platform.tsx(root)
-}
-
 pub class HarnessSession {
     handle: int
     ready: bool
@@ -38,6 +33,18 @@ pub class HarnessSession {
     ghost_note: string
     ghost_ready: bool
     ghost_waiting: bool
+    /// The harness answered its first line.
+    alive: bool
+    /// The last answer of the projects and bots store.
+    hub_ready: bool
+    hub_projects: string
+    hub_threads: string
+    hub_bots: string
+    hub_open: string
+    hub_edit: string
+    hub_thread: string
+    hub_messages: string
+    hub_note: string
 }
 
 pub func HarnessSession offline() {
@@ -69,6 +76,16 @@ pub func HarnessSession offline() {
         ghost_note: "",
         ghost_ready: false,
         ghost_waiting: false,
+        alive: false,
+        hub_ready: false,
+        hub_projects: "",
+        hub_threads: "",
+        hub_bots: "",
+        hub_open: "",
+        hub_edit: "",
+        hub_thread: "",
+        hub_messages: "",
+        hub_note: "",
     }
 }
 
@@ -85,7 +102,7 @@ pub func bool start(mut s: HarnessSession, workspace: string) {
     }
     mut argv: Vec<string> = []
     argv.push(script_path())
-    mut h = platform.spawn(tsx_runner(), argv, workspace)
+    mut h = platform.spawn_script(util.openbuild_root(), argv, workspace)
     if h < 0 {
         s.status = "harness: node failed"
         return false
@@ -122,6 +139,26 @@ pub func void drain(mut s: HarnessSession, budget: int) {
 }
 
 func void handle_line(mut s: HarnessSession, line: string) {
+    s.alive = true
+    if line.contains("\"event\":\"hub\"") {
+        s.hub_projects = parse_json_string(line, "projects")
+        s.hub_threads = parse_json_string(line, "threads")
+        s.hub_bots = parse_json_string(line, "bots")
+        // One-off answers stay until the app takes them.
+        mut one = parse_json_string(line, "open")
+        if one != "" { s.hub_open = one }
+        one = parse_json_string(line, "edit")
+        if one != "" { s.hub_edit = one }
+        one = parse_json_string(line, "thread")
+        if one != "" {
+            s.hub_thread = one
+            s.hub_messages = parse_json_string(line, "messages")
+        }
+        one = parse_json_string(line, "note")
+        if one != "" { s.hub_note = one }
+        s.hub_ready = true
+        return
+    }
     if line.contains("\"event\":\"suggestion\"") {
         // Só vale a resposta do último pedido.
         if !line.contains("\"seq\":" + "${s.ghost_id}" + ",") { return }
@@ -218,7 +255,7 @@ pub func void request_set_key(mut s: HarnessSession, provider: string, key: stri
     _ = proc_write_line(s.handle, jsonline.harness_set_key(id, provider, key))
 }
 
-pub func void send_chat(mut s: HarnessSession, provider: string, model: string, workspace: string, messages: string) {
+pub func void send_chat(mut s: HarnessSession, provider: string, model: string, workspace: string, bot: string, messages: string) {
     s.busy = true
     s.finished = false
     s.pending_text = ""
@@ -229,7 +266,7 @@ pub func void send_chat(mut s: HarnessSession, provider: string, model: string, 
     }
     id = s.next_id
     s.next_id += 1
-    _ = proc_write_line(s.handle, jsonline.harness_chat(id, provider, model, workspace, s.lang, s.mode, messages))
+    _ = proc_write_line(s.handle, jsonline.harness_chat(id, provider, model, workspace, s.lang, s.mode, bot, messages))
 }
 
 /// The number after `"field":`, or -1.
@@ -277,4 +314,8 @@ pub func void request_suggestion(mut s: HarnessSession, provider: string, model:
     s.ghost_waiting = true
     s.ghost_ready = false
     _ = proc_write_line(s.handle, jsonline.harness_suggest(s.ghost_id, provider, model, path, s.lang, prefix, suffix))
+}
+
+pub func void hub(mut s: HarnessSession, action: string, target: string, field: string, value: string, bot: string, workspace: string, messages: string) {
+    if s.handle >= 0 && proc_alive(s.handle) { _ = proc_write_line(s.handle, jsonline.harness_hub(action, target, field, value, bot, workspace, s.lang, messages)) }
 }

@@ -11,6 +11,13 @@ $ps1 = Join-Path $Repo "scripts\openbuild.ps1"
 $Bin = Join-Path $env:USERPROFILE ".local\bin"
 New-Item -ItemType Directory -Force -Path $Bin | Out-Null
 
+# O PowerShell prefere o .ps1 ao .cmd: assim o comando nao passa pelo cmd.exe
+# (nem pelo AutoRun dele).
+@(
+    "`$env:OPENBUILD_ROOT = '$Repo'",
+    "& '$ps1' @args"
+) | Set-Content -Encoding ASCII (Join-Path $Bin "openbuild.ps1")
+
 $cmdDest = Join-Path $Bin "openbuild.cmd"
 @(
     "@echo off",

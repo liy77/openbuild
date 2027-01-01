@@ -1,10 +1,14 @@
 // Preferências da interface, em ~/.openbuild-ui
+import { max } from @cmp
 import platform from "./platform.mika"
 import { read, write, list, is_dir } from @fs
 import { env } from @std
 import util from "./util.mika"
 
+import theme from "./theme.mika"
+
 pub class Settings {
+    picked: int
     pt: bool
     icons: string
     left_w: int
@@ -18,7 +22,7 @@ func string home() {
 }
 
 pub func Settings load() {
-    mut s = Settings { pt: false, icons: "auto", left_w: 0, right_w: 0 }
+    mut s = Settings { picked: 0, pt: false, icons: "auto", left_w: 0, right_w: 0 }
     path = home() + platform.sep() + ".openbuild-ui"
     mut raw = ""
     for name in list(home()) {
@@ -26,6 +30,7 @@ pub func Settings load() {
     }
     for line in util.lines_of(raw) {
         t = line.trim()
+        if util.starts_with(t, "theme=") { s.picked = max(theme.find(t.slice(6, t.byte_len())), 0) }
         if t == "lang=pt" { s.pt = true }
         if t == "icons=nerd" { s.icons = "nerd" }
         if t == "icons=plain" { s.icons = "plain" }
@@ -35,8 +40,8 @@ pub func Settings load() {
     return s
 }
 
-pub func void save(pt: bool, icons: string, left_w: int, right_w: int) {
-    _ = write(home() + platform.sep() + ".openbuild-ui", "lang=" + (pt ? "pt" : "en") + "\nicons=" + icons + "\nleft=" + "${left_w}" + "\nright=" + "${right_w}" + "\n")
+pub func void save(pt: bool, icons: string, left_w: int, right_w: int, chosen: int) {
+    _ = write(home() + platform.sep() + ".openbuild-ui", "lang=" + (pt ? "pt" : "en") + "\nicons=" + icons + "\nleft=" + "${left_w}" + "\nright=" + "${right_w}" + "\ntheme=" + theme.id(chosen) + "\n")
 }
 
 func bool has_nerd(dir: string) {

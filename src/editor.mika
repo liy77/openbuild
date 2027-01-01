@@ -367,9 +367,8 @@ pub func void line_end(mut ed: EditorBuffer) {
 }
 
 func string comment_mark(language: string) {
-    if language == "py" || language == "toml" || language == "yaml" || language == "ps1" || language == "sh" { return "#" }
-    if language == "lua" { return "--" }
-    return "//"
+    mark = highlight.line_comment(language)
+    return mark == "" ? "//" : mark
 }
 
 pub func void toggle_comment(mut ed: EditorBuffer) {

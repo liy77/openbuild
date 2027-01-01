@@ -15,6 +15,7 @@ import { stopAll, toolsOf } from "./agent/extensions.js";
 import { panel, schedule, stopSchedules } from "./agent/panels.js";
 import { prefs } from "./agent/store.js";
 import { suggest } from "./agent/suggest.js";
+import { botById, hub, type HubRequest } from "./agent/hub.js";
 import { exceeded, fit, record, sessionTotal, short, today, windowFor } from "./agent/usage.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -269,9 +270,11 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
   const history = ((msg.messages || []) as ChatMsg[]).map((m) => ({ ...m }));
   const last = history[history.length - 1];
   if (last?.role === "user") last.content = attach(root, last.content);
+  const bot = msg.bot ? botById(String(msg.bot)) : undefined;
+  const persona = bot ? `Your name in this conversation is ${bot.name}.${bot.job ? `\nYour instructions:\n${bot.job}` : ""}` : "";
 
   if (provider.id === "grok_daemon" || provider.id === "local_acp") {
-    const rpc = await runDaemonRpc({ cmd: "chat", workspace: root, model, messages: history.map(({ images, ...m }) => (images ? { ...m, content: `${m.content}\n[images: ${images}]` } : m)) });
+    const rpc = await runDaemonRpc({ cmd: "chat", workspace: root, model, messages: [...(persona ? [{ role: "user", content: persona }] : []), ...history].map(({ images, ...m }) => (images ? { ...m, content: `${m.content}\n[images: ${images}]` } : m)) });
     if (rpc.text) reply(id, { event: "token", text: String(rpc.text) });
     if (!rpc.ok && rpc.error) reply(id, { event: "error", message: String(rpc.error) });
     else reply(id, { event: "done" });
@@ -300,6 +303,7 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
     const note = (line: string) => reply(id, { event: "token", text: `\n${line}\n` });
     const extra = await toolsOf(root, note);
     let system = systemFor(root, mode);
+    if (persona) system += `\n\n${persona}`;
     if (extra.skillList) system += `\n\nSkills you can load with load_skill:\n${extra.skillList}`;
     const { kept, dropped } = fit(history, window * 0.6);
     if (dropped) note(tr(`context: ${dropped} old messages left out (/compact summarizes)`, `contexto: ${dropped} mensagens antigas deixadas de fora (/compact resume)`));
@@ -412,6 +416,11 @@ async function onLine(line: string) {
     const out = await panel(view, String(msg.action || ""), ctx, path.join(path.dirname(fileURLToPath(import.meta.url)), ".."));
     reply(Number(msg.id), { event: "panel", view, ...out });
     if (view === "usage") meter(-1, -1);
+    return;
+  }
+  if (msg.cmd === "hub") {
+    const request = { ...(msg as unknown as HubRequest), pt: msg.lang === "pt", workspace: String(msg.workspace || process.cwd()) };
+    reply(0, { event: "hub", ...hub(request) });
     return;
   }
   const id = Number(msg.id ?? 0);

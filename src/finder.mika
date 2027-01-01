@@ -18,12 +18,6 @@ import lsp_session from "./lsp_session.mika"
 import i18n from "./i18n.mika"
 import { AppState } from "./state.mika"
 
-const SELECT: int = 19278402
-const HIT: int = 18753336
-const RED: int = 33445236
-const YELLOW: int = 33475692
-const BLUE: int = 28364031
-const GREEN: int = 27185772
 
 pub class Target {
     path: string
@@ -273,7 +267,7 @@ func void load_preview(mut st: AppState, found: Target, rows: int) {
 }
 
 pub func void draw(term: Terminal, mut st: AppState, lay: layout.Layout) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     at_box = layout.palette_box(lay.w)
     rows = layout.palette_rows(lay.h)
     x = at_box.col
@@ -295,7 +289,7 @@ pub func void draw(term: Terminal, mut st: AppState, lay: layout.Layout) {
         row = at_box.row + 2 + i
         text = at < st.palette_items.len() ? (at == st.palette_sel ? "❯ " : "  ") + st.palette_items[at].replace("\t", " ") : ""
         chosen = at == st.palette_sel && text != ""
-        put(term, row, x + 1, util.pad_right(text, list), chosen ? p.accent : p.text, chosen ? SELECT : -1, chosen ? 1 : 0)
+        put(term, row, x + 1, util.pad_right(text, list), chosen ? p.accent : p.text, chosen ? theme.Palette::current().select : -1, chosen ? 1 : 0)
         if !preview { continue }
         put(term, row, x + 1 + list, "│", p.border, -1, 0)
         width = inner - list - 1
@@ -304,12 +298,14 @@ pub func void draw(term: Terminal, mut st: AppState, lay: layout.Layout) {
             put(term, row, x + 2 + list, util.pad_right("", width), p.text, -1, 0)
             continue
         }
-        bg = n == st.ux.preview_hit ? HIT : -1
+        bg = n == st.ux.preview_hit ? theme.Palette::current().line : -1
         number = util.pad_right("", 4 - "${n + 1}".byte_len()) + "${n + 1} "
         put(term, row, x + 2 + list, number, p.muted, bg, 0)
         line = st.ux.preview[n].replace("\t", "    ").replace("\r", "")
         shown = line.slice(0, util.byte_of_col(line, width - 6))
-        highlight.paint_line(term, st.ux.colored, row, shown, highlight.lang_from_path(st.ux.preview_path), bg)
+        lang = highlight.lang_from_path(st.ux.preview_path)
+        ends = highlight.states(st.ux.peek, st.ux.preview, lang, n)
+        highlight.paint_span(term, st.ux.peek, row, shown, lang, highlight.before(ends, n), 0, shown.byte_len(), bg)
         used = util.width_of(shown) + 5
         if used < width { _ = term.styled(util.pad_right("", width - used), p.text, bg, 0) }
     }
@@ -343,9 +339,9 @@ func string badge(kind: string) {
 }
 
 func int badge_color(kind: string) {
-    if kind == "func" || kind == "method" || kind == "new" { return BLUE }
-    if kind == "class" || kind == "struct" || kind == "enum" { return YELLOW }
-    return GREEN
+    if kind == "func" || kind == "method" || kind == "new" { return theme.Palette::current().accent }
+    if kind == "class" || kind == "struct" || kind == "enum" { return theme.Palette::current().warn }
+    return theme.Palette::current().ok
 }
 
 func Spot spot(st: AppState, lay: layout.Layout) {
@@ -365,7 +361,7 @@ func Spot spot(st: AppState, lay: layout.Layout) {
 }
 
 pub func void draw_completion(term: Terminal, st: AppState, lay: layout.Layout) {
-    p = theme.Palette::grok()
+    p = theme.Palette::current()
     s = spot(st, lay)
     total = st.lsp.completions.len()
     selected = st.lsp.completions[util.bound(st.lsp.complete_sel, 0, total - 1)]
@@ -377,7 +373,7 @@ pub func void draw_completion(term: Terminal, st: AppState, lay: layout.Layout) 
         item = st.lsp.completions[at]
         kind = part(item, 1)
         chosen = at == st.lsp.complete_sel
-        bg = chosen ? SELECT : -1
+        bg = chosen ? theme.Palette::current().select : -1
         row = s.row + 1 + i
         room = s.width - 12
         name = lsp_session.label_of(item)
@@ -423,5 +419,5 @@ pub func int diag_color(st: AppState, row: int) {
     if row >= st.lsp.marks.len() { return -1 }
     level = st.lsp.marks[row]
     if level == 0 { return -1 }
-    return level <= 1 ? RED : (level == 2 ? YELLOW : BLUE)
+    return level <= 1 ? theme.Palette::current().err : (level == 2 ? theme.Palette::current().warn : theme.Palette::current().accent)
 }

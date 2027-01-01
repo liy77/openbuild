@@ -1,6 +1,7 @@
 // Em um módulo à parte para contar como um campo só no AppState (limite de 65 do AOT).
 import gallery from "./media.mika"
 import highlight from "./highlight.mika"
+import hubstate from "./hubstate.mika"
 
 /// Busca, hover e área de transferência.
 pub class Overlay {
@@ -42,5 +43,16 @@ pub class Overlay {
     /// When the running answer started, and whether it is a summary that replaces the chat.
     think_at: int
     compacting: bool
-    colored: Vec<highlight.Colored>
+    colored: highlight.Cache
+    /// O mesmo para a prévia e o visualizador.
+    peek: highlight.Cache
+    hub: hubstate.Hub
+    /// O tema escolhido e o último mandado ao terminal.
+    picked: int
+    painted: int
+    /// Carregamento: 0 a 100, quando começou, quando terminou e a cena.
+    boot: int
+    boot_at: int
+    done_at: int
+    scene: int
 }

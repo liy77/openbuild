@@ -1,4 +1,13 @@
-// Paleta OpenBuild — códigos RGB int (terminal nativo estático).
+// Temas do OpenBuild: cores da interface e do código, como ints RGB. O tema em
+// uso é um número, para a paleta sair pronta em qualquer ponto do desenho.
+import { Terminal } from @terminal
+
+pub const THEMES: int = 9
+/// O tema que não pinta nada: fundo e texto são os do terminal.
+const TERMINAL: int = 8
+
+static mut CURRENT: int = 0
+
 pub class Palette {
     bg: int
     panel: int
@@ -13,26 +22,137 @@ pub class Palette {
     err: int
     banner_fg: int
     banner_bg: int
+    hover: int
+    select: int
+    line: int
+    guide: int
+    gutter: int
+    kw: int
+    str: int
+    comment: int
+    number: int
+    plain: int
+    func_name: int
+    type_name: int
 
-    static Palette grok() {
-        return Palette {
-            bg: rgb(25, 28, 34),
-            panel: rgb(30, 33, 39),
-            border: rgb(55, 62, 78),
-            text: rgb(230, 236, 248),
-            muted: rgb(130, 145, 175),
-            accent: rgb(115, 212, 255),
-            mikasa: rgb(255, 120, 140),
-            mocida: rgb(180, 140, 255),
-            ok: rgb(95, 220, 155),
-            warn: rgb(255, 200, 90),
-            err: rgb(255, 105, 105),
-            banner_fg: rgb(235, 242, 255),
-            banner_bg: rgb(28, 42, 72),
-        }
+    static Palette current() {
+        return of(CURRENT)
     }
 }
 
-func int rgb(r: int, g: int, b: int) {
-    return 16777216 + r * 65536 + g * 256 + b
+pub func string id(theme: int) {
+    return ["midnight", "graphite", "nord", "violet", "ember", "forest", "paper", "dawn", "terminal"][theme % THEMES]
+}
+
+pub func string name(theme: int) {
+    return ["Midnight", "Graphite", "Nord", "Violet", "Ember", "Forest", "Paper", "Dawn", "Terminal"][theme % THEMES]
+}
+
+pub func bool light(theme: int) {
+    k = theme % THEMES
+    return k == 6 || k == 7
+}
+
+/// O número do tema chamado `wanted`, ou -1.
+pub func int find(wanted: string) {
+    for i in 0..THEMES {
+        if id(i) == wanted.to_lowercase() { return i }
+    }
+    return -1
+}
+
+pub func int active() {
+    return CURRENT
+}
+
+pub func void use_theme(theme: int) {
+    CURRENT = ((theme % THEMES) + THEMES) % THEMES
+}
+
+/// Troca o fundo, o texto e o cursor padrão do terminal (OSC 10, 11 e 12). Sai
+/// por `print`: o `Terminal.write` troca os caracteres de controle por texto.
+pub func void paint_terminal(term: Terminal) {
+    if CURRENT == TERMINAL {
+        restore_terminal(term)
+        return
+    }
+    p = of(CURRENT)
+    _ = term.flush()
+    print("\x1b]11;" + hex(p.bg) + "\x1b\\\x1b]10;" + hex(p.text) + "\x1b\\\x1b]12;" + hex(p.accent) + "\x1b\\")
+}
+
+/// Devolve as cores do terminal do usuário.
+pub func void restore_terminal(term: Terminal) {
+    _ = term.flush()
+    print("\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\")
+}
+
+func string two(value: int) {
+    digits = "0123456789abcdef"
+    return digits.slice(value / 16, value / 16 + 1) + digits.slice(value % 16, value % 16 + 1)
+}
+
+pub func string hex(color: int) {
+    c = color - 16777216
+    return "#" + two(c / 65536) + two(c / 256 % 256) + two(c % 256)
+}
+
+// bg panel border text muted accent mocida ok warn err banner_fg banner_bg
+// hover select line guide gutter kw str comment number plain func type
+func string colors(theme: int) {
+    if theme == 1 { return "0e0e10 18181b 2e2e33 e4e4e7 8b8b93 7ea6ff c4a7ff 6fd39a f0c060 ff7a7a fafafa 18181b 26262b 2c3552 17171a 33333a 606069 7ea6ff 9ece8a 6b6b75 d2a6ff e4e4e7 7dd3d8 e8c987" }
+    if theme == 2 { return "2e3440 353c4a 4c566a eceff4 96a2b8 88c0d0 b48ead a3be8c ebcb8b c98088 eceff4 3b4252 434c5e 4c5a75 343b49 4c566a 768299 81a1c1 a3be8c 8490a8 b48ead d8dee9 88c0d0 ebcb8b" }
+    if theme == 3 { return "1e1a2e 272240 443b66 ebe7ff 948cb8 bd93f9 ff79c6 50fa7b f1fa8c ff6e6e f8f8f2 2d2650 342d55 45396e 261f3d 40376a 6d6592 ff79c6 f1fa8c 7a73a3 bd93f9 ebe7ff 8be9fd ffb86c" }
+    if theme == 4 { return "1d1a17 282320 4a3f36 ebdbb2 9d8f7c fe8019 d3869b b8bb26 fabd2f fb4934 fbf1c7 32281f 3a312a 5a4330 262019 45382d 796b5b fb4934 b8bb26 928374 d3869b ebdbb2 8ec07c fabd2f" }
+    if theme == 5 { return "0f1a17 172621 2f453c dcefe6 7f9c90 5fd7a7 a8c66c 7ee08a e8c66a f07f78 eafaf2 16302a 1f352e 24503f 152520 2a4037 557064 5fd7a7 d4e38a 6b857a c9a7f0 dcefe6 74c7ec e8c66a" }
+    if theme == 6 { return "fafafa f0f0f2 d4d4d8 1f2024 6b6d76 2f62e0 7c3aed 15803d a16207 c42b2b 18181b e8e8ec e8e8ec d3defb f1f1f4 dcdce0 8d8d95 2f62e0 15803d 81838b 7c3aed 1f2024 0e7490 a16207" }
+    if theme == 7 { return "fdf6e3 f3ead2 d9ceb2 3f4d52 647375 207bbb 8a5cc2 5c8207 8d751d cb4b16 073642 eee8d5 eee8d5 ddd6c0 f6efdc e0d8c0 8b8c7e 2c7db6 5c8207 768486 8a5cc2 3f4d52 318480 8d751d" }
+    return "14171f 1e2127 373e4e e6ecf8 8291af 73d4ff b48cff 5fdc9b ffc85a ff6969 ebf2ff 1c2a48 2d2f3a 26375a 1e2532 333a4c 636d7f 81a1c1 a3be8c 8597bc b48ead d8dee9 88c0d0 ebcb8b"
+}
+
+func int digit(b: int) {
+    return b >= 97 ? b - 87 : b - 48
+}
+
+// -1 é a cor do próprio terminal; os tons médios leem no claro e no escuro.
+func Palette plain_palette() {
+    gray = 16777216 + 8421504
+    blue = 16777216 + 3900150
+    violet = 16777216 + 9133302
+    green = 16777216 + 2269000
+    amber = 16777216 + 11565568
+    red = 16777216 + 14427686
+    return Palette {
+        bg: -1, panel: -1, border: gray, text: -1, muted: gray, accent: blue,
+        mikasa: red, mocida: violet, ok: green, warn: amber, err: red, banner_fg: -1, banner_bg: -1,
+        hover: -1, select: -1, line: -1, guide: gray, gutter: gray,
+        kw: blue, str: green, comment: gray, number: violet, plain: -1, func_name: 16777216 + 561586, type_name: amber,
+    }
+}
+
+pub func Palette of(theme: int) {
+    t = ((theme % THEMES) + THEMES) % THEMES
+    if t == TERMINAL { return plain_palette() }
+    raw = colors(t)
+    mut c: Vec<int> = []
+    for i in 0..24 {
+        at = i * 7
+        mut v = 0
+        for k in 0..6 { v = v * 16 + digit(raw.byte_at(at + k)) }
+        c.push(16777216 + v)
+    }
+    return Palette {
+        bg: c[0], panel: c[1], border: c[2], text: c[3], muted: c[4], accent: c[5],
+        mikasa: c[9], mocida: c[6], ok: c[7], warn: c[8], err: c[9], banner_fg: c[10], banner_bg: c[11],
+        hover: c[12], select: c[13], line: c[14], guide: c[15], gutter: c[16],
+        kw: c[17], str: c[18], comment: c[19], number: c[20], plain: c[21], func_name: c[22], type_name: c[23],
+    }
+}
+
+test "every theme has all its colors" {
+    for i in 0..TERMINAL {
+        assert colors(i).byte_len() == 24 * 7 - 1, "theme ${i}"
+        assert find(id(i)) == i
+    }
+    assert hex(of(6).bg) == "#fafafa"
 }

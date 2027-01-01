@@ -16,7 +16,8 @@ Push-Location $Root
 try {
 # Limpa o que o shell mostrou ao abrir (fastfetch e afins).
 Clear-Host
-Write-Host "Abrindo OpenBuild..."
+. "$Root\scripts\loader.ps1"
+$loader = Start-OpenBuildLoader
 
 function Test-WindowsPeExecutable {
     param([Parameter(Mandatory)][string]$Path)
@@ -85,25 +86,26 @@ function Invoke-OpenBuildMikasaRun {
     }
 }
 
+Set-OpenBuildLoader $loader "toolchain" 10
 $mikasa = Get-MikasaExecutable -ProjectRoot $Root
 
 if (-not (Test-Path "$Root\node_modules\tsx")) {
     npm install --no-fund --no-audit 2>&1 | Out-Null
 }
 
+Set-OpenBuildLoader $loader "agent bridge" 40
 # ACP bridge (uma instância)
 $acpPort = if ($env:OPENBUILD_ACP_PORT) { [int]$env:OPENBUILD_ACP_PORT } else { 19765 }
 $portUp = $false
 try {
     $tcp = New-Object System.Net.Sockets.TcpClient
-    $tcp.Connect("127.0.0.1", $acpPort)
-    $portUp = $tcp.Connected
+    # Uma porta fechada leva dois segundos para recusar: espera no máximo 150 ms.
+    $portUp = $tcp.ConnectAsync("127.0.0.1", $acpPort).Wait(150) -and $tcp.Connected
     $tcp.Close()
 } catch { $portUp = $false }
 
 if (-not $portUp) {
     Start-Process -WindowStyle Hidden -WorkingDirectory $Root -FilePath "npm" -ArgumentList @("run", "acp") | Out-Null
-    Start-Sleep -Milliseconds 400
 }
 
 $runBackend = "native"
@@ -137,14 +139,29 @@ if ($pathArgs.Count -gt 0) {
     if (Test-Path -LiteralPath $p) { $ws = (Resolve-Path -LiteralPath $p).Path }
 }
 
+Set-OpenBuildLoader $loader "app" 80
 $nativeExe = Find-OpenBuildNativeExe -ProjectRoot $Root
 $useNativeExe = $null -ne $nativeExe -and $runBackend -eq "native"
+Stop-OpenBuildLoader $loader
+$loader = $null
 if ($useNativeExe) {
-    if ($ws -ne "") { & $nativeExe $ws } else { & $nativeExe }
+    # Os erros do app saem em stderr, que sumiria junto com a tela alternativa.
+    $log = Join-Path ([System.IO.Path]::GetTempPath()) "openbuild-error-$PID.log"
+    $ErrorActionPreference = "Continue"
+    if ($ws -ne "") { & $nativeExe $ws 2> $log } else { & $nativeExe 2> $log }
+    $code = $LASTEXITCODE
+    $e = [char]27
+    [Console]::Write("$e[?1049l")
+    if ($code -ne 0) {
+        Write-Host "OpenBuild fechou com erro (codigo $code)." -ForegroundColor Red
+        Get-Content -LiteralPath $log -Tail 20 -ErrorAction SilentlyContinue | Write-Host
+    }
+    Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
 } else {
     Invoke-OpenBuildMikasaRun -Mikasa $mikasa -Workspace $ws -Backend $(if ($runBackend -eq "vm") { "vm" } else { "native" })
 }
 } finally {
+    Stop-OpenBuildLoader $loader
     # Se o app morrer no meio, devolve a tela, o cursor e o mouse ao terminal.
     $e = [char]27
     [Console]::Write("$e[?1003l$e[?1006l$e[?1049l$e[?25h")

@@ -1,0 +1,194 @@
+// Projetos, conversas e bots: o que a barra lateral e o estúdio pedem ao harness.
+import { now_ms } from @std
+import jsonline from "./jsonline.mika"
+import chat_session from "./chat_session.mika"
+import chat from "./chat.mika"
+import field from "./field.mika"
+import hubstate from "./hubstate.mika"
+import pixels from "./pixels.mika"
+import providers from "./providers.mika"
+import util from "./util.mika"
+import i18n from "./i18n.mika"
+import { AppState, PANE_EDITOR } from "./state.mika"
+
+pub func void request(mut st: AppState, action: string, target: string, property: string, value: string) {
+    chat_session.hub(st.harness, action, target, property, value, st.ux.hub.bot, st.workspace, "")
+}
+
+/// Guarda a conversa da tela no projeto atual.
+pub func void save(mut st: AppState) {
+    if st.messages.len() == 0 { return }
+    if st.ux.hub.thread == "" { st.ux.hub.thread = "t${now_ms()}" }
+    mut list = ""
+    for m in st.messages {
+        one = jsonline.saved(m.role, m.who, m.text, m.images, m.bot)
+        list = list == "" ? one : list + "," + one
+    }
+    chat_session.hub(st.harness, "save", st.ux.hub.thread, "", "", st.ux.hub.bot, st.workspace, list)
+}
+
+/// A conversa pedida substitui a da tela.
+pub func void take_thread(mut st: AppState) {
+    head = st.harness.hub_thread
+    if head == "" { return }
+    at = util.find_sub(head, "¦")
+    st.ux.hub.thread = at < 0 ? head : head.slice(0, at)
+    st.ux.hub.bot = at < 0 ? "" : head.slice(at + 2, head.byte_len())
+    mut out: Vec<chat.Message> = []
+    for line in util.split_lines(st.harness.hub_messages) {
+        c = hubstate.message_cells(line)
+        out.push(chat.Message { role: c[0], who: c[1], bot: c[2], images: c[3].replace("|", "\n"), text: c[4].replace("␤", "\n") })
+    }
+    st.messages = out
+    st.chat_scroll = 0
+    st.harness.hub_thread = ""
+    st.harness.hub_messages = ""
+    follow_bot(st)
+}
+
+/// O provedor e o modelo do bot escolhido, quando ele tem os seus.
+pub func void follow_bot(mut st: AppState) {
+    at = hubstate.bot_at(st.ux.hub, st.ux.hub.bot)
+    if at < 0 { return }
+    bot = st.ux.hub.bots[at]
+    if bot.provider == "" { return }
+    found = util.index_of(st.catalog.ids, bot.provider)
+    if found < 0 { return }
+    st.provider_sel = found
+    models = providers.models_for(st.catalog, found)
+    st.model_sel = max(util.index_of(models, bot.model), 0)
+}
+
+/// Remover pede um segundo pedido, igual ao primeiro.
+pub func bool confirm(mut st: AppState, what: string, question: string) {
+    if st.ux.hub.armed == what {
+        st.ux.hub.armed = ""
+        return true
+    }
+    st.ux.hub.armed = what
+    st.message = question
+    return false
+}
+
+pub func void open_studio(mut st: AppState, target: string) {
+    st.ux.hub.studio = target
+    st.ux.hub.row = 0
+    st.ux.hub.ask = target == "add" ? "path" : ""
+    field.clear(st.ux.hub.input)
+    st.palette_open = false
+    st.focus_pane = PANE_EDITOR
+}
+
+pub func void close_studio(mut st: AppState) {
+    st.ux.hub.studio = ""
+    st.ux.hub.ask = ""
+    st.ux.hub.armed = ""
+}
+
+/// Uma linha clicável do estúdio: a chave diz o que ela muda.
+pub class Entry {
+    key: string
+    label: string
+}
+
+pub func Vec<Entry> entries(st: AppState) {
+    mut out: Vec<Entry> = []
+    at = hubstate.bot_at(st.ux.hub, st.ux.hub.studio)
+    if at < 0 { return out }
+    bot = st.ux.hub.bots[at]
+    pt = st.pt
+    mine = util.index_of(st.catalog.ids, bot.provider)
+    provider = mine < 0 ? i18n.t(pt, "the one on the left", "o escolhido à esquerda") : st.catalog.labels[mine]
+    model = bot.model == "" ? i18n.t(pt, "default", "padrão") : bot.model
+    sprites = [i18n.t(pt, "robot", "robô"), i18n.t(pt, "ghost", "fantasma"), i18n.t(pt, "cat", "gato"), i18n.t(pt, "dog", "cachorro"), i18n.t(pt, "owl", "coruja"), i18n.t(pt, "alien", "alienígena"), i18n.t(pt, "happy robot", "robô feliz"), i18n.t(pt, "fish", "peixe")]
+    out.push(Entry { key: "name", label: i18n.t(pt, "Name         ", "Nome         ") + bot.name })
+    out.push(Entry { key: "job", label: i18n.t(pt, "Instructions ", "Instruções   ") + bot.job })
+    out.push(Entry { key: "provider", label: i18n.t(pt, "Provider     ", "Provedor     ") + "‹ " + provider + " ›" })
+    out.push(Entry { key: "model", label: i18n.t(pt, "Model        ", "Modelo       ") + "‹ " + model + " ›" })
+    out.push(Entry { key: "sprite", label: i18n.t(pt, "Icon         ‹ ", "Ícone        ‹ ") + sprites[bot.sprite % pixels.BOTS] + " ›" })
+    out.push(Entry { key: "color", label: i18n.t(pt, "Color        ", "Cor          ") + "‹ ■■ ${bot.color % pixels.COLORS + 1}/${pixels.COLORS} ›" })
+    out.push(Entry { key: "use", label: i18n.t(pt, "▶ Chat with this bot", "▶ Conversar com este bot") })
+    out.push(Entry { key: "delete", label: i18n.t(pt, "✗ Delete bot", "✗ Apagar bot") })
+    return out
+}
+
+func int step(value: int, dir: int, count: int) {
+    return (value + dir + count) % count
+}
+
+/// Ativa uma linha do estúdio; `dir` é o sentido nas escolhas.
+pub func void activate(mut st: AppState, key: string, dir: int) {
+    at = hubstate.bot_at(st.ux.hub, st.ux.hub.studio)
+    if at < 0 { return }
+    mut bot = st.ux.hub.bots[at]
+    mut value = ""
+    if key == "name" || key == "job" {
+        st.ux.hub.ask = key
+        field.clear(st.ux.hub.input)
+        field.insert(st.ux.hub.input, key == "name" ? bot.name : bot.job)
+        return
+    }
+    if key == "use" {
+        st.ux.hub.bot = bot.id
+        follow_bot(st)
+        close_studio(st)
+        return
+    }
+    if key == "delete" {
+        if !confirm(st, "bot:" + bot.id, i18n.t(st.pt, "Again to delete this bot", "De novo para apagar o bot")) { return }
+        request(st, "botdel", bot.id, "", "")
+        if st.ux.hub.bot == bot.id { st.ux.hub.bot = "" }
+        close_studio(st)
+        return
+    }
+    if key == "provider" {
+        mut ids: Vec<string> = [""]
+        for id in st.catalog.ids { ids.push(id) }
+        bot.provider = ids[step(max(util.index_of(ids, bot.provider), 0), dir, ids.len())]
+        bot.model = ""
+        value = bot.provider
+    } else if key == "model" {
+        mine = util.index_of(st.catalog.ids, bot.provider)
+        if mine < 0 {
+            st.message = i18n.t(st.pt, "Pick a provider for this bot first", "Escolha antes um provedor para o bot")
+            return
+        }
+        mut models: Vec<string> = [""]
+        for m in providers.models_for(st.catalog, mine) { models.push(m) }
+        bot.model = models[step(max(util.index_of(models, bot.model), 0), dir, models.len())]
+        value = bot.model
+    } else if key == "sprite" {
+        bot.sprite = step(bot.sprite, dir, pixels.BOTS)
+        value = "${bot.sprite}"
+    } else if key == "color" {
+        bot.color = step(bot.color, dir, pixels.COLORS)
+        value = "${bot.color}"
+    } else if key == "hat" {
+        value = "${bot.hat}"
+    } else {
+        return
+    }
+    // Vale já na tela; o harness confirma depois.
+    st.ux.hub.bots[at] = bot
+    request(st, "botset", bot.id, key, value)
+    if st.ux.hub.bot == bot.id { follow_bot(st) }
+}
+
+/// Enter num campo de texto do estúdio.
+pub func void commit(mut st: AppState) {
+    value = st.ux.hub.input.text.trim()
+    key = st.ux.hub.ask
+    st.ux.hub.ask = ""
+    if key == "path" {
+        close_studio(st)
+        if value != "" { request(st, "add", "", "", value) }
+        return
+    }
+    at = hubstate.bot_at(st.ux.hub, st.ux.hub.studio)
+    if at < 0 { return }
+    mut bot = st.ux.hub.bots[at]
+    if key == "name" && value != "" { bot.name = value }
+    if key == "job" { bot.job = value }
+    st.ux.hub.bots[at] = bot
+    request(st, "botset", bot.id, key, value)
+}
