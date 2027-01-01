@@ -82,8 +82,8 @@ pub func string harness_set_key(id: int, provider: string, key: string) {
 }
 
 /// `messages` são objetos já montados com `message`.
-pub func string harness_chat(id: int, provider: string, model: string, workspace: string, lang: string, mode: string, bot: string, thread: string, messages: string) {
-    return "{\"id\":" + "${id}" + ",\"cmd\":\"chat\",\"thread\":\"" + escape(thread) + "\",\"bot\":\"" + escape(bot) + "\",\"mode\":\"" + mode + "\",\"lang\":\"" + lang + "\",\"provider\":\"" + escape(provider) + "\",\"model\":\"" + escape(model)
+pub func string harness_chat(id: int, provider: string, model: string, workspace: string, lang: string, mode: string, bot: string, who: string, thread: string, compact: bool, messages: string) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"chat\",\"thread\":\"" + escape(thread) + "\",\"bot\":\"" + escape(bot) + "\",\"who\":\"" + escape(who) + "\",\"compact\":" + (compact ? "true" : "false") + ",\"mode\":\"" + mode + "\",\"lang\":\"" + lang + "\",\"provider\":\"" + escape(provider) + "\",\"model\":\"" + escape(model)
         + "\",\"workspace\":\"" + escape(workspace) + "\",\"messages\":[" + messages + "]}"
 }
 
@@ -98,8 +98,8 @@ pub func string cmd_definition(id: int, path: string, line: int, character: int)
 pub func string cmd_status(id: int) {
     return "{\"id\":" + "${id}" + ",\"cmd\":\"status\"}"
 }
-pub func string harness_control(cmd: string, answer: string) {
-    return "{\"cmd\":\"" + cmd + "\",\"answer\":\"" + answer + "\"}"
+pub func string harness_control(cmd: string, answer: string, thread: string) {
+    return "{\"cmd\":\"" + cmd + "\",\"run\":\"" + escape(thread) + "\",\"answer\":\"" + escape(answer) + "\"}"
 }
 
 pub func string harness_panel(view: string, action: string, workspace: string, lang: string) {

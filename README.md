@@ -37,6 +37,8 @@ Mouse and keyboard editing · language servers · AI suggestions · a tool-using
 - Paste images into the chat and see them in the terminal
 - Skills, MCP servers, hooks, plugins, automations and an artifact viewer
 - Reads run in parallel, and rate limits and server errors are retried
+- Several conversations answer at once, each with its own approval and stop
+- `/room rivet brasa 6` (or **New bot room**) makes bots talk in turns, up to a limit; type to step in, Esc stops
 
 **Usage and context**
 - A meter in the status bar: context in use out of the model's window, and today's tokens

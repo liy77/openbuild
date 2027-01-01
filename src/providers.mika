@@ -23,7 +23,9 @@ pub func ProviderCatalog load() {
     mut ids: Vec<string> = []
     mut labels: Vec<string> = []
     mut models_csv: Vec<string> = []
-    raw = read("config/providers.json")
+    // The app starts in the project's folder, so the catalog comes from OpenBuild's own.
+    root = util.openbuild_root()
+    raw = read(root == "" ? "config/providers.json" : root + "/config/providers.json")
     if raw == "" {
         ids.push("grok_build")
         labels.push("Grok Build")

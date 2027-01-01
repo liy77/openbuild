@@ -55,6 +55,16 @@ export function remember(id: string, note: string) {
 }
 const notes = (id: string) => memoryOf(id).split("\n").filter((l) => l.startsWith("- ")).length;
 
+/** Adds one message to a saved conversation, or starts it over with that message. */
+export function appendMessage(workspace: string, thread: string, message: { role: string; who: string; content: string; bot: string }, replace = false) {
+  const projects = loadProjects();
+  const t = projects.find((p) => p.id === idOf(workspace))?.threads.find((x) => x.id === thread);
+  if (!t) return;
+  t.messages = [...(replace ? [] : t.messages), { ...message, images: "" }];
+  t.updated = Date.now();
+  saveProjects(projects);
+}
+
 /** Where a conversation stands, written as the turn goes. */
 export function setThreadState(workspace: string, thread: string, state: ThreadState) {
   const projects = loadProjects();
@@ -113,7 +123,7 @@ export type HubRequest = {
   messages?: Partial<Message>[];
   pt?: boolean;
   /** The conversation with a turn running in this process. */
-  live?: string;
+  live?: string[];
 };
 
 export function hub(req: HubRequest): HubReply {
@@ -192,6 +202,11 @@ export function hub(req: HubRequest): HubReply {
       if (t) {
         out.thread = `${t.id}¦${cell(t.bot)}`;
         out.messages = rows(t);
+        // Opening a finished conversation is what marks it as seen.
+        if (t.state === "done") {
+          t.state = "";
+          write = true;
+        }
       }
       break;
     }
@@ -204,6 +219,14 @@ export function hub(req: HubRequest): HubReply {
       } else {
         out.thread = `new¦${cell(target)}`;
         out.messages = "";
+      }
+      break;
+    }
+    case "seen": {
+      const t = current()?.threads.find((x) => x.id === target);
+      if (t?.state === "done") {
+        t.state = "";
+        write = true;
       }
       break;
     }
@@ -284,7 +307,7 @@ export function hub(req: HubRequest): HubReply {
     projects: shown.map((p) => row(p.id, p.name, p.path, p.icon, p.color, p.id === here ? 1 : 0, p.threads.length)).join("\n"),
     // A turn left "working" by a process that is gone was stopped.
     threads: (shown.find((p) => p.id === here)?.threads ?? []).slice(0, 8)
-      .map((t) => row(t.id, t.bot, (t.state === "working" || t.state === "approval") && t.id !== req.live ? "stopped" : t.state ?? "", t.title)).join("\n"),
+      .map((t) => row(t.id, t.bot, (t.state === "working" || t.state === "approval") && !req.live?.includes(t.id) ? "stopped" : t.state ?? "", t.title)).join("\n"),
     bots: bots.map((b) => row(b.id, b.name, b.sprite, b.color, b.hat, b.provider, b.model, b.job,
       b.effort ?? "", b.access ?? "", (b.tools ?? GROUPS).join(","), b.folder ?? "", notes(b.id))).join("\n"),
   };

@@ -280,34 +280,94 @@ pub func void close_tab(mut st: AppState, path: string) {
 }
 
 pub func string agent_name(st: AppState) {
+    if st.ux.hub.bot.starts_with("room:") { return room_name(st, st.ux.hub.bot) }
     at = hubstate.bot_at(st.ux.hub, st.ux.hub.bot)
     if at >= 0 { return st.ux.hub.bots[at].name }
     if st.catalog.labels.len() == 0 { return "Agent" }
     return st.catalog.labels[st.provider_sel]
 }
 
+/// The ids of the bots in "room:a,b:turns".
+pub func Vec<string> room_members(bot: string) {
+    mut out: Vec<string> = []
+    parts = bot.split(":")
+    mut at = 0
+    for part in parts {
+        if at == 1 {
+            for id in part.split(",") { out.push(id) }
+        }
+        at += 1
+    }
+    return out
+}
+
+pub func string room_name(st: AppState, bot: string) {
+    mut names = ""
+    for id in room_members(bot) {
+        at = hubstate.bot_at(st.ux.hub, id)
+        one = at >= 0 ? st.ux.hub.bots[at].name : id
+        names = names == "" ? one : names + " + " + one
+    }
+    return i18n.t(st.pt, "Room: ", "Sala: ") + names
+}
+
+/// The screen shows the run of its own conversation, if that one is answering.
+pub func void sync_run(mut st: AppState) {
+    at = chat_session.run_at(st.harness, st.ux.hub.thread)
+    st.thinking = at >= 0 && st.ux.hub.thread != ""
+    if !st.thinking {
+        st.harness.pending_text = ""
+        st.harness.permission = ""
+        return
+    }
+    r = st.harness.runs[at]
+    st.harness.pending_text = r.text
+    st.harness.permission = r.permission
+    st.ux.think_at = r.at
+}
+
 pub func void harness_tick(mut st: AppState) {
     chat_session.drain(st.harness, 64)
-    if !st.thinking || !st.harness.finished { return }
-    mut text = st.harness.pending_text.trim()
-    if text == "" { text = i18n.t(st.pt, "(empty response)", "(resposta vazia)") }
-    if st.ux.compacting && !text.contains("✗") {
-        // The summary takes the place of the conversation.
-        head = i18n.t(st.pt, "Summary of the conversation so far:\n", "Resumo da conversa até aqui:\n")
-        mut only: Vec<chat.Message> = []
-        only.push(chat.Message { role: "user", who: i18n.t(st.pt, "Summary", "Resumo"), text: head + text, images: "", bot: "" })
-        st.messages = only
-        st.harness.used = st.harness.window > 0 ? text.byte_len() / 4 : 0
-    } else {
-        st.messages.push(chat.Message { role: "assistant", who: agent_name(st), text: text, images: "", bot: st.ux.hub.bot })
+    // Turns of a room enter the conversation as each bot finishes.
+    for t in st.harness.spoken {
+        if t.thread == st.ux.hub.thread {
+            st.messages.push(chat.Message { role: "assistant", who: t.who, text: t.text, images: "", bot: t.bot })
+            st.chat_scroll = 0
+        }
     }
-    st.ux.compacting = false
-    st.harness.pending_text = ""
-    st.harness.busy = false
-    st.thinking = false
-    st.chat_scroll = 0
-    st.message = ""
-    hub.save(st)
+    st.harness.spoken = []
+    mut left: Vec<chat_session.Run> = []
+    mut ended = false
+    for r in st.harness.runs {
+        if !r.finished {
+            left.push(r)
+            continue
+        }
+        ended = true
+        if r.thread != st.ux.hub.thread {
+            st.message = i18n.t(st.pt, "Another chat finished", "Outra conversa terminou")
+            continue
+        }
+        mut text = r.text.trim()
+        if text == "" { text = i18n.t(st.pt, "(empty response)", "(resposta vazia)") }
+        if r.compact && !text.contains("✗") {
+            // The summary takes the place of the conversation.
+            head = i18n.t(st.pt, "Summary of the conversation so far:\n", "Resumo da conversa até aqui:\n")
+            mut only: Vec<chat.Message> = []
+            only.push(chat.Message { role: "user", who: i18n.t(st.pt, "Summary", "Resumo"), text: head + text, images: "", bot: "" })
+            st.messages = only
+            st.harness.used = st.harness.window > 0 ? text.byte_len() / 4 : 0
+        } else if !r.room {
+            st.messages.push(chat.Message { role: "assistant", who: r.who, text: text, images: "", bot: r.bot })
+        }
+        st.chat_scroll = 0
+        st.message = ""
+        // The harness already saved it; being on screen, it counts as seen.
+        hub.request(st, "seen", r.thread, "", "")
+    }
+    st.harness.runs = left
+    sync_run(st)
+    if !ended { return }
     reload_open(st)
     refresh_files(st)
     refresh_git(st)

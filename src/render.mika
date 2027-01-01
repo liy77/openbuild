@@ -1,3 +1,4 @@
+import chat_session from "./chat_session.mika"
 import platform from "./platform.mika"
 import { Terminal } from @terminal
 import { now_ms } from @std
@@ -206,6 +207,7 @@ pub func string chat_header(st: AppState) {
     mut mode = i18n.t(st.pt, "ask before changes", "pergunta antes de mudar")
     if st.harness.mode == "plan" { mode = i18n.t(st.pt, "plan (read only)", "plano (só leitura)") }
     if st.harness.mode == "auto" { mode = i18n.t(st.pt, "auto (no prompts)", "automático (sem perguntar)") }
+    if st.ux.hub.bot.starts_with("room:") { return " " + icons.agent(st.nerd) + data.room_name(st, st.ux.hub.bot) + " · " + mode + "  ⇧Tab" }
     bot = hubstate.bot_at(st.ux.hub, st.ux.hub.bot)
     who = bot < 0 ? "" : st.ux.hub.bots[bot].name + " · "
     return " " + icons.agent(st.nerd) + who + st.catalog.labels[pi] + " · " + model + " · " + mode + "  ⇧Tab"
@@ -431,13 +433,37 @@ pub func Vec<string> center_lines(st: AppState) {
 pub func Vec<chat.Line> transcript(st: AppState, width: int) {
     mut who = ""
     mut body = ""
+    mut speaker = ""
     if st.thinking {
-        who = data.agent_name(st)
+        at = chat_session.run_at(st.harness, st.ux.hub.thread)
+        who = at < 0 ? data.agent_name(st) : st.harness.runs[at].who
+        speaker = at < 0 ? "" : st.harness.runs[at].bot
         body = st.harness.pending_text.trim()
         if body == "" { body = i18n.t(st.pt, "thinking…", "pensando…") }
         body = body + "\n" + motion.spinner(now_ms() / 90) + " " + motion.elapsed(st.ux.think_at) + "  " + motion.conveyor(16)
     }
-    return chat.layout(st.messages, who, body, st.ux.hub, width)
+    return chat.layout(st.messages, who, body, speaker, st.ux.hub, width)
+}
+
+/// The approval buttons on the composer's top edge: where each starts and what it answers.
+pub class Permit {
+    col: int
+    label: string
+    answer: string
+}
+
+pub func Vec<Permit> permit_buttons(st: AppState, lay: layout.Layout) {
+    labels = [i18n.t(st.pt, " Decline n ", " Recusar n "), i18n.t(st.pt, " Always in this chat a ", " Sempre nesta conversa a "), i18n.t(st.pt, " Approve y ", " Aprovar y ")]
+    answers = ["no", "always", "yes"]
+    mut total = 0
+    for label in labels { total += util.width_of(label) + 1 }
+    mut col = max(lay.center_x + lay.center - total - 2, lay.center_x + 1)
+    mut out: Vec<Permit> = []
+    for i in 0..labels.len() {
+        out.push(Permit { col: col, label: labels[i], answer: answers[i] })
+        col += util.width_of(labels[i]) + 1
+    }
+    return out
 }
 
 /// Primeiro resultado visível da busca.
@@ -458,8 +484,16 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
                 mut title = i18n.t(st.pt, " message · Enter sends ", " mensagem · Enter envia ")
                 if st.thinking { title = i18n.t(st.pt, " working · Esc cancels ", " trabalhando · Esc cancela ") }
                 if st.key_capture { title = i18n.t(st.pt, " API key ", " chave de API ") }
-                if st.harness.permission != "" { title = i18n.t(st.pt, " allow? y = yes · n = no · a = always ", " permitir? y = sim · n = não · a = sempre ") }
+                if st.harness.permission != "" { title = i18n.t(st.pt, " allow? ", " permitir? ") }
+                if st.thinking && st.ux.hub.bot.starts_with("room:") && st.harness.permission == "" { title = i18n.t(st.pt, " the bots are talking · Enter steps in · Esc stops ", " os bots estão conversando · Enter intervém · Esc para ") }
                 frame(term, x, row, w - 1, 1, title, st.focus_pane == PANE_EDITOR ? p.accent : p.border)
+                if st.harness.permission != "" {
+                    for b in permit_buttons(st, lay) {
+                        mut bg = b.answer == "yes" ? theme.Palette::current().select : p.panel
+                        if hovered(st, row, b.col, util.width_of(b.label)) { bg = theme.Palette::current().hover }
+                        put(term, row, b.col, b.label, b.answer == "no" ? p.err : (b.answer == "yes" ? p.ok : p.warn), bg, 1)
+                    }
+                }
             } else if i == lay.rows - 2 {
                 put(term, row, x + 2, "❯ ", p.accent, -1, 1)
                 if st.harness.permission != "" {
@@ -707,6 +741,14 @@ func int pointed(st: AppState, col: int, width: int) {
     return st.hover_row
 }
 
+/// Whether this bot is speaking in any conversation.
+func bool answering(st: AppState, id: string) {
+    for r in st.harness.runs {
+        if r.bot == id { return true }
+    }
+    return false
+}
+
 func void left_column(term: Terminal, st: AppState, lay: layout.Layout, side: Vec<panel.Row>) {
     p = theme.Palette::current()
     edge = st.ux.drag == 1 || st.hover_col == lay.left + 1 ? p.accent : p.border
@@ -718,7 +760,7 @@ func void left_column(term: Terminal, st: AppState, lay: layout.Layout, side: Ve
             key = key + "\n" + side[at].kind + side[at].text + "${side[at].color}.${st.nerd}"
             // Só a expressão de um bot muda com o tempo.
             if side[at].kind == "bot" {
-                busy = st.thinking && st.ux.hub.bots[side[at].index].id == st.ux.hub.bot
+                busy = answering(st, st.ux.hub.bots[side[at].index].id)
                 key = key + "${botart.pose(now_ms(), side[at].index, busy)}.${st.ux.hub.bots[side[at].index].sprite}.${side[at].sub}"
             }
         }
@@ -750,7 +792,7 @@ func void left_column(term: Terminal, st: AppState, lay: layout.Layout, side: Ve
         if at < side.len() && (kind == "project" || kind == "bot") && lay.left >= 12 {
             mut bg = selected ? theme.Palette::current().select : -1
             if hovered(st, row, 1, lay.left) && !st.palette_open { bg = theme.Palette::current().hover }
-            if kind == "bot" { face(term, st, row, 2, side[at].index, bg, st.thinking && st.ux.hub.bots[side[at].index].id == st.ux.hub.bot, 1, side[at].sub) }
+            if kind == "bot" { face(term, st, row, 2, side[at].index, bg, answering(st, st.ux.hub.bots[side[at].index].id), 1, side[at].sub) }
         }
         if at < side.len() && side[at].kind == "project" && st.ux.hub.projects[side[at].index].active { put(term, row, 1, "▌", p.accent, -1, 0) }
         put(term, row, lay.left + 1, "│", edge, -1, 0)
@@ -821,13 +863,13 @@ pub func void draw(st: AppState, term: Terminal) {
 
     mut head = (st.nerd ? "  " : " ") + "OPENBUILD · " + util.file_name(st.workspace)
     if st.git_branch != "" { head = head + "  " + icons.branch(st.nerd) + st.git_branch }
-    labels = layout.view_labels(st.pt)
+    labels = layout.view_labels(w, st.pt)
     first_button = layout.view_col(w, 0, st.pt)
-    put(term, 1, 1, util.pad_right(head, first_button - 1), p.banner_fg, p.banner_bg, 1)
+    put(term, 1, 1, util.pad_right(util.clip_ascii(head, max(first_button - 2, 1)), max(first_button - 1, 1)), p.banner_fg, p.banner_bg, 1)
     for i in 0..labels.len() {
         col = layout.view_col(w, i, st.pt)
         mut bg = i == st.view ? theme.Palette::current().select : p.banner_bg
-        if hovered(st, 1, col, labels[i].byte_len()) { bg = theme.Palette::current().hover }
+        if hovered(st, 1, col, util.width_of(labels[i])) { bg = theme.Palette::current().hover }
         put(term, 1, col, labels[i], i == st.view ? p.accent : p.banner_fg, bg, 1)
     }
 
@@ -849,7 +891,7 @@ pub func void draw(st: AppState, term: Terminal) {
 
     if st.left_collapsed { item(term, st, 3, 1, lay.left, "»", p.accent, false) }
     else { item(term, st, 3, 1, lay.left, i18n.t(st.pt, " AGENTS  «", " AGENTES  «"), p.accent, st.focus_pane == PANE_AGENTS) }
-    mut title = labels[st.view].trim()
+    mut title = layout.view_names(st.pt)[st.view].trim()
     if st.view == VIEW_WORKSPACE && st.editor.path != "" {
         path = st.editor.path
         root = st.workspace + platform.sep()

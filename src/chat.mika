@@ -192,7 +192,17 @@ func void block(mut out: Vec<Line>, who: string, text: string, images: string, m
 
 /// A conversa vazia com um bot escolhido: ele grande, com o que faz.
 func void greet(mut out: Vec<Line>, hub: hubstate.Hub, width: int) {
-    at = hubstate.bot_at(hub, hub.bot)
+    if hub.bot.starts_with("room:") {
+        for part in hub.bot.split(":") {
+            for id in part.split(",") { greet_one(out, hub, id, width) }
+        }
+        return
+    }
+    greet_one(out, hub, hub.bot, width)
+}
+
+func void greet_one(mut out: Vec<Line>, hub: hubstate.Hub, id: string, width: int) {
+    at = hubstate.bot_at(hub, id)
     if at < 0 { return }
     bot = hub.bots[at]
     out.push(text_line("", false, ""))
@@ -203,10 +213,10 @@ func void greet(mut out: Vec<Line>, hub: hubstate.Hub, width: int) {
     for line in body { out.push(text_line("  " + line, false, "")) }
 }
 
-pub func Vec<Line> layout(messages: Vec<Message>, pending_who: string, pending: string, hub: hubstate.Hub, width: int) {
+pub func Vec<Line> layout(messages: Vec<Message>, pending_who: string, pending: string, pending_bot: string, hub: hubstate.Hub, width: int) {
     mut out: Vec<Line> = []
     for m in messages { block(out, m.who, m.text, m.images, m.role == "user", m.bot, hub, width) }
-    if pending_who != "" { block(out, pending_who, pending, "", false, hub.bot, hub, width) }
+    if pending_who != "" { block(out, pending_who, pending, "", false, pending_bot, hub, width) }
     if out.len() == 0 { greet(out, hub, width) }
     return out
 }

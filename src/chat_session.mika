@@ -1,17 +1,42 @@
 // Sessão agent-harness.ts via tsx (OAuth Grok, API keys, OpenCode).
 import platform from "./platform.mika"
-import { env, proc_write_line, proc_try_stdout, proc_alive, proc_kill } from @std
+import { env, now_ms, proc_write_line, proc_try_stdout, proc_alive, proc_kill } from @std
 import jsonline from "./jsonline.mika"
 import util from "./util.mika"
+
+/// One conversation being answered; several run side by side.
+pub class Run {
+    thread: string
+    bot: string
+    /// Who is speaking now; in a room it changes every turn.
+    who: string
+    text: string
+    permission: string
+    finished: bool
+    /// When the current turn began.
+    at: int
+    room: bool
+    compact: bool
+    workspace: string
+}
+
+/// A finished turn of a room, waiting to enter the conversation on screen.
+pub class Spoken {
+    thread: string
+    bot: string
+    who: string
+    text: string
+}
 
 pub class HarnessSession {
     handle: int
     ready: bool
     next_id: int
     status: string
-    busy: bool
+    /// What the conversation on screen is receiving, copied from its run.
     pending_text: string
-    finished: bool
+    runs: Vec<Run>
+    spoken: Vec<Spoken>
     lang: string
     mode: string
     permission: string
@@ -53,9 +78,9 @@ pub func HarnessSession offline() {
         ready: false,
         next_id: 1,
         status: "chat offline",
-        busy: false,
         pending_text: "",
-        finished: false,
+        runs: [],
+        spoken: [],
         lang: "en",
         mode: "ask",
         permission: "",
@@ -138,8 +163,49 @@ pub func void drain(mut s: HarnessSession, budget: int) {
     }
 }
 
+pub func int run_at(s: HarnessSession, thread: string) {
+    for i in 0..s.runs.len() {
+        if s.runs[i].thread == thread { return i }
+    }
+    return -1
+}
+
+/// What one run sends: text, approvals, the turns of a room and its end.
+func void run_line(mut s: HarnessSession, line: string) {
+    thread = parse_json_string(line, "run")
+    at = run_at(s, thread)
+    if at < 0 { return }
+    mut r = s.runs[at]
+    if line.contains("\"event\":\"token\"") {
+        r.text = r.text + parse_json_string(line, "text")
+    } else if line.contains("\"event\":\"permission\"") {
+        r.permission = parse_json_string(line, "detail")
+    } else if line.contains("\"event\":\"speaker\"") {
+        r.bot = parse_json_string(line, "bot")
+        r.who = parse_json_string(line, "who")
+        r.text = ""
+        r.at = now_ms()
+    } else if line.contains("\"event\":\"turn\"") {
+        s.spoken.push(Spoken { thread: thread, bot: parse_json_string(line, "bot"), who: parse_json_string(line, "who"), text: parse_json_string(line, "text") })
+        r.text = ""
+    } else if line.contains("\"event\":\"done\"") {
+        r.permission = ""
+        r.finished = true
+    } else if line.contains("\"event\":\"error\"") {
+        s.status = parse_json_string(line, "message")
+        r.text = r.text + "\n✗ " + s.status
+        r.permission = ""
+        r.finished = true
+    }
+    s.runs[at] = r
+}
+
 func void handle_line(mut s: HarnessSession, line: string) {
     s.alive = true
+    if line.contains("\"run\":\"") {
+        run_line(s, line)
+        return
+    }
     if line.contains("\"event\":\"hub\"") {
         s.hub_projects = parse_json_string(line, "projects")
         s.hub_threads = parse_json_string(line, "threads")
@@ -198,33 +264,6 @@ func void handle_line(mut s: HarnessSession, line: string) {
         s.mode = parse_json_string(line, "text")
         return
     }
-    if line.contains("\"event\":\"token\"") {
-        s.pending_text = s.pending_text + parse_json_string(line, "text")
-        return
-    }
-    if line.contains("\"event\":\"note\"") {
-        s.pending_text = s.pending_text + "\n[" + parse_json_string(line, "about") + "] " + parse_json_string(line, "detail")
-        return
-    }
-    if line.contains("\"event\":\"edit\"") {
-        s.pending_text = s.pending_text + "\n[edit] " + parse_json_string(line, "path")
-        return
-    }
-    if line.contains("\"event\":\"permission\"") {
-        s.permission = parse_json_string(line, "detail")
-        return
-    }
-    if line.contains("\"event\":\"done\"") {
-        s.permission = ""
-        s.finished = true
-        return
-    }
-    if line.contains("\"event\":\"error\"") {
-        s.status = parse_json_string(line, "message")
-        s.pending_text = s.pending_text + "\n✗ " + s.status
-        s.finished = true
-        return
-    }
     if line.contains("\"event\":\"login\"") {
         s.status = parse_json_string(line, "detail")
         return
@@ -255,18 +294,18 @@ pub func void request_set_key(mut s: HarnessSession, provider: string, key: stri
     _ = proc_write_line(s.handle, jsonline.harness_set_key(id, provider, key))
 }
 
-pub func void send_chat(mut s: HarnessSession, provider: string, model: string, workspace: string, bot: string, thread: string, messages: string) {
-    s.busy = true
-    s.finished = false
-    s.pending_text = ""
+pub func void send_chat(mut s: HarnessSession, provider: string, model: string, workspace: string, bot: string, who: string, thread: string, compact: bool, messages: string) {
+    mut run = Run { thread: thread, bot: bot, who: who, text: "", permission: "", finished: false, at: now_ms(), room: bot.starts_with("room:"), compact: compact, workspace: workspace }
     if s.handle < 0 || !proc_alive(s.handle) {
-        s.pending_text = s.lang == "pt" ? "✗ o agente não está rodando (npm install no openbuild)" : "✗ the agent process is not running (run npm install in openbuild)"
-        s.finished = true
+        run.text = s.lang == "pt" ? "✗ o agente não está rodando (npm install no openbuild)" : "✗ the agent process is not running (run npm install in openbuild)"
+        run.finished = true
+        s.runs.push(run)
         return
     }
+    s.runs.push(run)
     id = s.next_id
     s.next_id += 1
-    _ = proc_write_line(s.handle, jsonline.harness_chat(id, provider, model, workspace, s.lang, s.mode, bot, thread, messages))
+    _ = proc_write_line(s.handle, jsonline.harness_chat(id, provider, model, workspace, s.lang, s.mode, bot, who, thread, compact, messages))
 }
 
 /// The number after `"field":`, or -1.
@@ -297,10 +336,16 @@ func string parse_json_string(line: string, field: string) {
     }
     return jsonline.unescape(line.slice(start, j))
 }
-/// `permit` (yes, no, always), `cancel` ou `new`.
-pub func void control(mut s: HarnessSession, cmd: string, answer: string) {
-    s.permission = ""
-    if s.handle >= 0 && proc_alive(s.handle) { _ = proc_write_line(s.handle, jsonline.harness_control(cmd, answer)) }
+/// `permit` (yes, no, always), `cancel` or `say`, for one conversation.
+pub func void control(mut s: HarnessSession, cmd: string, answer: string, thread: string) {
+    at = run_at(s, thread)
+    if at >= 0 && cmd != "say" {
+        mut r = s.runs[at]
+        r.permission = ""
+        s.runs[at] = r
+        s.permission = ""
+    }
+    if s.handle >= 0 && proc_alive(s.handle) { _ = proc_write_line(s.handle, jsonline.harness_control(cmd, answer, thread)) }
 }
 
 pub func void panel(mut s: HarnessSession, view: string, action: string, workspace: string) {

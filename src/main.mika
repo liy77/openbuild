@@ -198,19 +198,17 @@ func void resume(mut st: AppState) {
     }
     st.messages.push(chat.Message { role: "user", who: i18n.t(st.pt, "You", "Você"), text: i18n.t(st.pt, "Continue from where you stopped.", "Continue de onde parou."), images: "", bot: "" })
     hub.save(st)
-    st.ux.compacting = false
-    send(st, chat.history(st.messages))
+    send(st, chat.history(st.messages), false)
+    data.sync_run(st)
 }
 
 func void new_chat(mut st: AppState) {
-    if st.thinking {
-        st.message = i18n.t(st.pt, "Wait for the answer or press Esc", "Espere a resposta ou aperte Esc")
-        return
-    }
     st.messages = []
     st.ux.hub.thread = ""
     st.chat_scroll = 0
-    chat_session.control(st.harness, "new", "")
+    st.thinking = false
+    // A new chat keeps the bot, but leaves the room.
+    if st.ux.hub.bot.starts_with("room:") { st.ux.hub.bot = "" }
     set_view(st, VIEW_AGENT_CHAT)
     st.focus_pane = PANE_EDITOR
 }
@@ -218,10 +216,6 @@ func void new_chat(mut st: AppState) {
 /// Passa o editor, os arquivos, o Git e o LSP para outra pasta.
 func void switch_project(mut st: AppState, path: string) {
     if path == st.workspace { return }
-    if st.thinking {
-        st.message = i18n.t(st.pt, "Wait for the answer before switching projects", "Espere a resposta antes de trocar de projeto")
-        return
-    }
     if st.editor.modified && st.confirm != path {
         st.confirm = path
         st.message = i18n.t(st.pt, "Unsaved: Ctrl+S saves, or switch again to discard", "Não salvo: Ctrl+S salva, ou troque de novo para descartar")
@@ -259,6 +253,7 @@ func void panel_action(mut st: AppState, index: int, col: int, width: int) {
     if row.kind == "new" { new_chat(st); return }
     if row.kind == "addproject" { hub.open_studio(st, "add"); return }
     if row.kind == "addbot" { hub.request(st, "botnew", "", "", ""); return }
+    if row.kind == "room" { open_room(st, ""); return }
     st.agent_sel = index - row.sub
     if row.kind == "project" {
         p = st.ux.hub.projects[row.index]
@@ -269,10 +264,8 @@ func void panel_action(mut st: AppState, index: int, col: int, width: int) {
     if row.kind == "thread" {
         t = st.ux.hub.threads[row.index]
         if edge { remove_thread(st, t.id) }
-        else if st.thinking { st.message = i18n.t(st.pt, "Wait for the answer", "Espere a resposta") }
         else {
             hub.request(st, "thread", t.id, "", "")
-            chat_session.control(st.harness, "new", "")
             set_view(st, VIEW_AGENT_CHAT)
         }
         return
@@ -305,7 +298,7 @@ func void remove_project(mut st: AppState, id: string) {
 }
 
 func void remove_thread(mut st: AppState, id: string) {
-    if st.thinking && st.ux.hub.thread == id {
+    if chat_session.run_at(st.harness, id) >= 0 {
         st.message = i18n.t(st.pt, "Wait for the answer or press Esc", "Espere a resposta ou aperte Esc")
         return
     }
@@ -345,6 +338,7 @@ func void apply_hub(mut st: AppState) {
         st.harness.hub_edit = ""
     }
     hub.take_thread(st)
+    data.sync_run(st)
     path = st.harness.hub_open
     st.harness.hub_open = ""
     if path != "" { switch_project(st, path) }
@@ -408,12 +402,55 @@ func bool slash_command(mut st: AppState, text: string) {
     else if text == "/newbot" { hub.request(st, "botnew", "", "", "") }
     else if text == "/resume" { resume(st) }
     else if text == "/stop" { if st.thinking { cancel_agent(st) } }
+    else if text == "/room" || util.starts_with(text, "/room ") { open_room(st, text.slice(5, text.byte_len())) }
     else if util.starts_with(text, "/firecrawl ") {
         chat_session.request_set_key(st.harness, "firecrawl", text.slice(11, text.byte_len()).trim())
         st.message = i18n.t(st.pt, "Firecrawl key saved", "Chave do Firecrawl salva")
     }
-    else { st.message = i18n.t(st.pt, "Commands: ", "Comandos: ") + "/new /resume /stop /theme /project /bot /newbot /compact /usage /limit 750k /plan /ask /auto /paste /model /provider /login /key /lang" }
+    else { st.message = i18n.t(st.pt, "Commands: ", "Comandos: ") + "/new /resume /stop /room /theme /project /bot /newbot /compact /usage /limit 750k /plan /ask /auto /paste /model /provider /login /key /lang" }
     return true
+}
+
+/// A conversation between bots: `/room` takes all of them, `/room rivet brasa 6` picks and limits turns.
+func void open_room(mut st: AppState, words: string) {
+    mut ids = ""
+    mut count = 0
+    mut turns = 0
+    for word in words.trim().split(" ") {
+        w = word.trim().to_lowercase()
+        if w == "" { continue }
+        if util.to_int(w) > 0 {
+            turns = util.to_int(w)
+            continue
+        }
+        mut found = ""
+        for b in st.ux.hub.bots {
+            if b.id == w || b.name.to_lowercase() == w { found = b.id }
+        }
+        if found == "" {
+            st.message = i18n.t(st.pt, "No bot named ", "Não há bot chamado ") + word
+            return
+        }
+        ids = ids == "" ? found : ids + "," + found
+        count += 1
+    }
+    if count == 0 {
+        for b in st.ux.hub.bots {
+            if count >= 4 { break }
+            ids = ids == "" ? b.id : ids + "," + b.id
+            count += 1
+        }
+    }
+    if count < 2 {
+        st.message = i18n.t(st.pt, "A room needs two bots or more", "A sala precisa de dois bots ou mais")
+        return
+    }
+    if turns == 0 { turns = count * 2 }
+    new_chat(st)
+    st.ux.hub.bot = "room:${ids}:${min(turns, 24)}"
+    set_view(st, VIEW_AGENT_CHAT)
+    st.focus_pane = PANE_EDITOR
+    st.message = i18n.t(st.pt, "Room with up to ${min(turns, 24)} turns: say what they should discuss", "Sala com até ${min(turns, 24)} turnos: diga o que eles devem discutir")
 }
 
 /// O próximo bot; depois do último, o agente comum.
@@ -425,19 +462,19 @@ func void cycle_bot(mut st: AppState) {
 
 /// Asks the model for a summary that replaces the conversation, freeing context.
 func void compact(mut st: AppState) {
-    if st.messages.len() < 2 {
+    if st.thinking || st.ux.hub.bot.starts_with("room:") || st.messages.len() < 2 {
         st.message = i18n.t(st.pt, "Nothing to compact yet", "Ainda não há o que compactar")
         return
     }
     ask = i18n.t(st.pt,
         "Summarize this conversation for yourself, to continue it: the goal, decisions, files touched, what is done and what is left. Do not use tools.",
         "Resuma esta conversa para você mesmo continuar: o objetivo, as decisões, arquivos mexidos, o que está pronto e o que falta. Não use ferramentas.")
-    st.ux.compacting = true
-    send(st, chat.history(st.messages) + "," + jsonline.message("user", ask, ""))
+    hub.save(st)
+    send(st, chat.history(st.messages) + "," + jsonline.message("user", ask, ""), true)
 }
 
 /// Sends `history` to the model selected on the left.
-func void send(mut st: AppState, history: string) {
+func void send(mut st: AppState, history: string, compacting: bool) {
     pi = providers.clamp_index(st.provider_sel, st.catalog.ids.len())
     mut provider = "grok_build"
     if st.catalog.ids.len() > 0 { provider = st.catalog.ids[pi] }
@@ -445,7 +482,9 @@ func void send(mut st: AppState, history: string) {
     model = models.len() == 0 ? "default" : models[providers.clamp_index(st.model_sel, models.len())]
     st.thinking = true
     st.ux.think_at = now_ms()
-    chat_session.send_chat(st.harness, provider, model, st.workspace, st.ux.hub.bot, st.ux.hub.thread, history)
+    // A room sends the messages with who said each one.
+    room = st.ux.hub.bot.starts_with("room:")
+    chat_session.send_chat(st.harness, provider, model, st.workspace, st.ux.hub.bot, data.agent_name(st), st.ux.hub.thread, compacting, room ? room_history(st.messages) : history)
 }
 
 func void cycle_mode(mut st: AppState) {
@@ -454,16 +493,33 @@ func void cycle_mode(mut st: AppState) {
     else { st.harness.mode = "ask" }
 }
 
+func string room_history(messages: Vec<chat.Message>) {
+    mut out = ""
+    for m in messages {
+        one = jsonline.saved(m.role, m.who, m.text, m.images, m.bot)
+        out = out == "" ? one : out + "," + one
+    }
+    return out
+}
+
 func void cancel_agent(mut st: AppState) {
-    chat_session.control(st.harness, "cancel", "")
+    chat_session.control(st.harness, "cancel", "", st.ux.hub.thread)
     st.message = i18n.t(st.pt, "Cancelling…", "Cancelando…")
 }
 
 func void submit_chat(mut st: AppState) {
     mut text = st.chat.text.trim()
     if text == "" && st.ux.media.attach.len() == 0 { return }
-    if st.thinking && !st.key_capture && text != "/stop" {
-        st.message = i18n.t(st.pt, "Wait for the answer", "Espere a resposta")
+    if st.thinking && !st.key_capture && !text.starts_with("/") {
+        if st.ux.hub.bot.starts_with("room:") {
+            // Stepping in: the harness saves it and the next bot reads it.
+            st.messages.push(chat.Message { role: "user", who: i18n.t(st.pt, "You", "Você"), text: text, images: "", bot: "" })
+            chat_session.control(st.harness, "say", text, st.ux.hub.thread)
+            field.clear(st.chat)
+            st.chat_scroll = 0
+            return
+        }
+        st.message = i18n.t(st.pt, "Wait for the answer, or start another chat with Ctrl+L", "Espere a resposta, ou abra outra conversa com Ctrl+L")
         return
     }
     field.clear(st.chat)
@@ -488,8 +544,8 @@ func void submit_chat(mut st: AppState) {
     if text == "" { text = i18n.t(st.pt, "Look at the image.", "Veja a imagem.") }
     st.messages.push(chat.Message { role: "user", who: i18n.t(st.pt, "You", "Você"), text: text, images: images, bot: "" })
     hub.save(st)
-    st.ux.compacting = false
-    send(st, chat.history(st.messages))
+    send(st, chat.history(st.messages), false)
+    data.sync_run(st)
 }
 
 // ── Paleta ──
@@ -748,7 +804,7 @@ func void click(mut st: AppState, lay: layout.Layout, row: int, col: int) {
         return
     }
     if row == layout.ROW_HEADER {
-        labels = layout.view_labels(st.pt)
+        labels = layout.view_labels(lay.w, st.pt)
         for i in 0..labels.len() {
             start = layout.view_col(lay.w, i, st.pt)
             if col >= start && col < start + util.width_of(labels[i]) {
@@ -758,6 +814,14 @@ func void click(mut st: AppState, lay: layout.Layout, row: int, col: int) {
         }
         open_palette(st, "")
         return
+    }
+    if st.harness.permission != "" && st.view == VIEW_AGENT_CHAT && row == layout.ROW_BODY + lay.rows - 3 {
+        for b in render.permit_buttons(st, lay) {
+            if col >= b.col && col < b.col + util.width_of(b.label) {
+                chat_session.control(st.harness, "permit", b.answer, st.ux.hub.thread)
+                return
+            }
+        }
     }
     if row == layout.ROW_TABS {
         mut start = 1
@@ -1395,11 +1459,12 @@ func void handle_key(mut st: AppState, key: int) {
         }
         if key == Key::escape() && st.ux.media.attach.len() > 0 { gallery.drop_last(st.ux.media); return }
     }
-    if st.harness.permission != "" && st.view == VIEW_AGENT_CHAT {
-        if key == 121 || key == 115 { chat_session.control(st.harness, "permit", "yes") }
-        else if key == 97 { chat_session.control(st.harness, "permit", "always") }
-        else if key == 110 || key == Key::escape() { chat_session.control(st.harness, "permit", "no") }
-        return
+    // y, a, n and Esc answer the request; shortcuts still work, so another chat can be opened meanwhile.
+    if st.harness.permission != "" && st.view == VIEW_AGENT_CHAT && !st.palette_open {
+        if key == 121 { chat_session.control(st.harness, "permit", "yes", st.ux.hub.thread); return }
+        if key == 97 { chat_session.control(st.harness, "permit", "always", st.ux.hub.thread); return }
+        if key == 110 || key == Key::escape() { chat_session.control(st.harness, "permit", "no", st.ux.hub.thread); return }
+        if key >= 32 && key < 127 { return }
     }
     if (key == 16 && !st.lsp.completion_open) || key == 5 { open_palette(st, ""); return }
     if key == F1 + 3 { open_palette(st, "#"); return }
@@ -1412,7 +1477,12 @@ func void handle_key(mut st: AppState, key: int) {
     if key == 6 && st.view == VIEW_WORKSPACE && st.editor.path != "" { open_palette(st, "/"); return }
     if key == F3 { find_again(st); return }
     if key == SHIFT + 6 { open_palette(st, "#"); return }
-    if key == 12 { set_view(st, VIEW_AGENT_CHAT); return }
+    // Ctrl+L opens the chat; pressed there, it starts a new one.
+    if key == 12 {
+        if st.view == VIEW_AGENT_CHAT && st.messages.len() > 0 { new_chat(st) }
+        else { set_view(st, VIEW_AGENT_CHAT) }
+        return
+    }
     if key == CTRL + Key::page_down() { cycle_tab(st, 1); return }
     if key == CTRL + Key::page_up() { cycle_tab(st, -1); return }
     if key == 23 && st.view == VIEW_WORKSPACE && st.editor.path != "" { data.close_tab(st, st.editor.path); return }
@@ -1676,7 +1746,7 @@ func main() {
             _ = term.end_frame()
             drawn_at = now_ms()
         }
-        mut wait = st.thinking ? 80 : 600
+        mut wait = st.thinking ? 80 : (st.harness.runs.len() > 0 ? 150 : 600)
         if render.panel_name(st.view) != "" { wait = 150 }
         if st.ux.point_pending { wait = 350 }
         if st.lsp.waiting { wait = 40 }

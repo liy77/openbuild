@@ -35,17 +35,32 @@ pub func Layout of(w: int, h: int, left_collapsed: bool, right_collapsed: bool, 
     }
 }
 
-pub func Vec<string> view_labels(pt: bool) {
+/// Every view by its full name.
+pub func Vec<string> view_names(pt: bool) {
     if pt { return [" Código ", " Busca ", " Auto ", " Git ", " Links ", " Config ", " Chat ", " Artifacts ", " Extensões ", " Uso "] }
     return [" Code ", " Search ", " Auto ", " Git ", " Links ", " Settings ", " Chat ", " Artifacts ", " Extensions ", " Usage "]
 }
 
-/// Coluna onde começa o botão da vista `index` no cabeçalho.
-pub func int view_col(w: int, index: int, pt: bool) {
-    labels = view_labels(pt)
+/// The header buttons that fit in `w` columns: full names, then short ones, then initials.
+pub func Vec<string> view_labels(w: int, pt: bool) {
+    if w >= width_of_all(view_names(pt)) + 24 { return view_names(pt) }
+    mut short = [" Code ", " Find ", " Auto ", " Git ", " Net ", " Set ", " Chat ", " Art ", " Ext ", " Use "]
+    if pt { short = [" Cód ", " Busca ", " Auto ", " Git ", " Net ", " Cfg ", " Chat ", " Art ", " Ext ", " Uso "] }
+    if w >= width_of_all(short) + 14 { return short }
+    if pt { return [" Có", " Bu", " Au", " Gi", " Ln", " Cf", " Ch", " Ar", " Ex", " Us "] }
+    return [" Co", " Fi", " Au", " Gi", " Ln", " Se", " Ch", " Ar", " Ex", " Us "]
+}
+
+func int width_of_all(labels: Vec<string>) {
     mut total = 0
     for label in labels { total += util.width_of(label) }
-    mut col = w - total + 1
+    return total
+}
+
+/// Coluna onde começa o botão da vista `index` no cabeçalho.
+pub func int view_col(w: int, index: int, pt: bool) {
+    labels = view_labels(w, pt)
+    mut col = w - width_of_all(labels) + 1
     for i in 0..index { col += util.width_of(labels[i]) }
     return col
 }

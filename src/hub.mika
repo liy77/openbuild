@@ -50,17 +50,13 @@ pub func void take_thread(mut st: AppState) {
 
 /// Troca de bot: cada um volta à própria conversa; "" é o agente comum.
 pub func bool select_bot(mut st: AppState, id: string) {
-    if st.thinking {
-        st.message = i18n.t(st.pt, "Wait for the answer or press Esc", "Espere a resposta ou aperte Esc")
-        return false
-    }
-    save(st)
+    // Whatever is answering keeps going; the harness saves it.
     st.ux.hub.bot = id
     st.ux.hub.thread = ""
     st.messages = []
     st.chat_scroll = 0
+    st.thinking = false
     follow_bot(st)
-    chat_session.control(st.harness, "new", "")
     request(st, "botthread", id, "", "")
     return true
 }
@@ -183,6 +179,7 @@ pub func void activate(mut st: AppState, key: string, dir: int) {
         if bot.notes == 0 { return }
         if !confirm(st, "memory:" + bot.id, i18n.t(st.pt, "Again to clear this bot's memory", "De novo para limpar a memória do bot")) { return }
         request(st, "memclear", bot.id, "", "")
+        st.message = i18n.t(st.pt, "Memory cleared", "Memória limpa")
         return
     }
     if util.starts_with(key, "tool:") {

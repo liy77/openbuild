@@ -28,11 +28,11 @@ func string ends(text: string, mark: string, width: int) {
 
 /// Em que pé está a conversa, antes do título.
 func string state_mark(state: string, pt: bool) {
-    if state == "working" { return i18n.t(pt, "◐ working · ", "◐ trabalhando · ") }
-    if state == "approval" { return i18n.t(pt, "? approve · ", "? aprovar · ") }
-    if state == "error" { return i18n.t(pt, "✗ error · ", "✗ erro · ") }
-    if state == "stopped" { return i18n.t(pt, "■ stopped · ", "■ parado · ") }
-    if state == "done" { return "✓ " }
+    if state == "working" { return i18n.t(pt, "◐ Working · ", "◐ Trabalhando · ") }
+    if state == "approval" { return i18n.t(pt, "? Pending approval · ", "? Aguarda aprovação · ") }
+    if state == "error" { return i18n.t(pt, "✗ Failed · ", "✗ Falhou · ") }
+    if state == "stopped" { return i18n.t(pt, "■ Stopped · ", "■ Parado · ") }
+    if state == "done" { return i18n.t(pt, "✓ Completed · ", "✓ Concluído · ") }
     return ""
 }
 
@@ -46,11 +46,18 @@ pub func Vec<Row> rows(st: AppState) {
     out.push(plain(ends(i18n.t(pt, "PROJECTS", "PROJETOS"), "+", width), "addproject", 0))
     for i in 0..hub.projects.len() {
         p = hub.projects[i]
-        out.push(Row { text: ends("  " + p.name, "×", width), kind: "project", index: i, sub: 0, art: "", color: 0 })
+        // Conversations still answering in a project, even one that is not open.
+        mut busy = 0
+        for r in st.harness.runs {
+            if r.workspace == p.path { busy += 1 }
+        }
+        name = busy > 0 ? p.name + " ◐ ${busy}" : p.name
+        out.push(Row { text: ends("  " + name, "×", width), kind: "project", index: i, sub: 0, art: "", color: 0 })
         if !p.active { continue }
         for j in 0..hub.threads.len() {
             t = hub.threads[j]
-            mark = t.id == hub.thread ? "▸ " : "· "
+            mut mark = t.id == hub.thread ? "▸ " : "· "
+            if t.bot.starts_with("room:") { mark = mark + "⇄ " }
             out.push(plain(ends("  " + mark + state_mark(t.state, pt) + t.title, "×", width), "thread", j))
         }
     }
@@ -64,6 +71,10 @@ pub func Vec<Row> rows(st: AppState) {
         about = b.model == "" ? b.job : b.model
         out.push(Row { text: "      " + util.clip_ascii(about, max(width - 8, 0)), kind: "bot", index: i, sub: 1, art: "", color: b.color })
         if i + 1 < hub.bots.len() { out.push(plain("", "space", 0)) }
+    }
+    if hub.bots.len() > 1 {
+        out.push(plain("", "space", 0))
+        out.push(plain(i18n.t(pt, "⇄ New bot room", "⇄ Nova sala de bots"), "room", 0))
     }
     out.push(plain("", "space", 0))
     out.push(plain(i18n.t(pt, "PROVIDER", "PROVEDOR"), "title", 0))
