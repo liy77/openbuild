@@ -1,3 +1,5 @@
+import { estimate, fromAnthropic, fromOpenAI, guessed, type Tokens } from "./usage.js";
+
 /** Sugestão de código no cursor, no estilo do Copilot: uma chamada curta, sem ferramentas. */
 export type SuggestRequest = {
   wire: "openai" | "anthropic";
@@ -8,6 +10,7 @@ export type SuggestRequest = {
   prefix: string;
   suffix: string;
   signal: AbortSignal;
+  usage?: (tokens: Tokens) => void;
 };
 
 const SYSTEM = [
@@ -61,5 +64,6 @@ export async function suggest(r: SuggestRequest): Promise<string> {
   const raw = anthropic
     ? (body.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("")
     : body.choices?.[0]?.message?.content || "";
+  r.usage?.(body.usage ? (anthropic ? fromAnthropic(body.usage) : fromOpenAI(body.usage)) : guessed(estimate(SYSTEM + user), estimate(raw)));
   return clean(raw, r.prefix, r.suffix);
 }

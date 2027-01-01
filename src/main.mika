@@ -207,6 +207,7 @@ func void new_chat(mut st: AppState) {
     st.ux.hub.thread = ""
     st.chat_scroll = 0
     st.thinking = false
+    st.harness.spent = ""
     // A new chat keeps the bot, but leaves the room.
     if st.ux.hub.bot.starts_with("room:") { st.ux.hub.bot = "" }
     set_view(st, VIEW_AGENT_CHAT)

@@ -3,15 +3,15 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { toolsFor, execute, describe, diffOf, groupOf, TOOLS, type Mode, type ToolContext, type ToolSpec } from "./tools.js";
 import { runHooks, type Hook } from "./extensions.js";
 import { noteHeaders } from "./limits.js";
-import { estimate } from "./usage.js";
+import { estimate, fromAnthropic, fromOpenAI, guessed, type Tokens } from "./usage.js";
 
 export type Events = {
   token(text: string): void;
   tool(line: string): void;
   /** Devolve false se o usuário negar. */
   permit(line: string): Promise<boolean>;
-  /** Tokens of one request: what went in (the context now) and what came out. */
-  usage(input: number, output: number): void;
+  /** Tokens of one request, also of one that was cut short. */
+  usage(tokens: Tokens): void;
 };
 export type Turn = {
   wire: "openai" | "anthropic";
@@ -152,20 +152,23 @@ async function openai(turn: Turn) {
     let reported: any = null;
     let content = "";
     const calls: { id: string; type: "function"; function: { name: string; arguments: string } }[] = [];
-    for await (const j of sse(res)) {
-      if (j.usage) reported = j.usage;
-      const delta = j.choices?.[0]?.delta;
-      if (delta?.content) { content += delta.content; turn.events.token(delta.content); }
-      for (const c of delta?.tool_calls || []) {
-        const at = c.index ?? calls.length;
-        calls[at] ??= { id: c.id || `call_${step}_${at}`, type: "function", function: { name: "", arguments: "" } };
-        if (c.function?.name) calls[at].function.name += c.function.name;
-        if (c.function?.arguments) calls[at].function.arguments += c.function.arguments;
+    try {
+      for await (const j of sse(res)) {
+        if (j.usage) reported = j.usage;
+        const delta = j.choices?.[0]?.delta;
+        if (delta?.content) { content += delta.content; turn.events.token(delta.content); }
+        for (const c of delta?.tool_calls || []) {
+          const at = c.index ?? calls.length;
+          calls[at] ??= { id: c.id || `call_${step}_${at}`, type: "function", function: { name: "", arguments: "" } };
+          if (c.function?.name) calls[at].function.name += c.function.name;
+          if (c.function?.arguments) calls[at].function.arguments += c.function.arguments;
+        }
       }
+    } finally {
+      // A stopped answer still spent tokens. Some servers send no usage: then it is estimated.
+      turn.events.usage(reported ? fromOpenAI(reported) : guessed(estimate(messages) + estimate(tools), estimate(content) + estimate(calls.filter(Boolean))));
     }
     const made = calls.filter(Boolean);
-    // Some servers send no usage: then it is estimated.
-    turn.events.usage(reported?.prompt_tokens ?? estimate(messages) + estimate(tools), reported?.completion_tokens ?? estimate(content) + estimate(made));
     if (!made.length) return;
     messages.push({ role: "assistant", content: content || null, tool_calls: made });
     messages.push(...(await useAll(made, (c) => c.function.name, async (call) => {
@@ -195,13 +198,15 @@ async function anthropic(turn: Turn) {
     });
     let blocks: any[] = [];
     let stop = "";
-    let input = 0, output = 0;
-    for await (const e of sse(res)) {
-      if (e.type === "message_start") {
-        const u = e.message?.usage || {};
-        input = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+    let reported: any = null;
+    let finished = false;
+    try { for await (const e of sse(res)) {
+      if (e.type === "message_start" && e.message?.usage) reported = { ...e.message.usage };
+      // The closing usage carries the final output and may repeat the input fields.
+      if (e.type === "message_delta" && e.usage) {
+        reported = { ...reported, ...Object.fromEntries(Object.entries(e.usage).filter(([, v]) => v != null)) };
+        finished = true;
       }
-      if (e.type === "message_delta") output = e.usage?.output_tokens || output;
       if (e.type === "content_block_start") blocks[e.index] = { ...e.content_block, json: "" };
       else if (e.type === "content_block_delta") {
         const b = blocks[e.index];
@@ -211,8 +216,12 @@ async function anthropic(turn: Turn) {
         else if (e.delta.type === "signature_delta") b.signature = e.delta.signature;
       } else if (e.type === "message_delta") stop = e.delta.stop_reason || stop;
       else if (e.type === "error") throw new Error(e.error?.message || "stream error");
+    } } finally {
+      const t = reported ? fromAnthropic(reported) : guessed(estimate(messages) + estimate(tools), estimate(blocks));
+      // Cut before the end: the input is real, the output a guess.
+      if (reported && !finished) { t.out = Math.max(t.out, estimate(blocks)); t.estimated = 1; }
+      turn.events.usage(t);
     }
-    turn.events.usage(input || estimate(messages) + estimate(tools), output || estimate(blocks));
     if (stop === "refusal") throw new Error("the model declined this request");
     if (stop === "max_tokens") turn.events.tool("✗ the answer was cut off (max_tokens)");
     blocks = blocks.filter(Boolean);

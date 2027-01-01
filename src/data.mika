@@ -321,6 +321,7 @@ pub func void sync_run(mut st: AppState) {
         return
     }
     r = st.harness.runs[at]
+    if r.spent != "" { st.harness.spent = r.spent }
     st.harness.pending_text = r.text
     st.harness.permission = r.permission
     st.ux.think_at = r.at
@@ -348,6 +349,7 @@ pub func void harness_tick(mut st: AppState) {
             st.message = i18n.t(st.pt, "Another chat finished", "Outra conversa terminou")
             continue
         }
+        if r.spent != "" { st.harness.spent = r.spent }
         mut text = r.text.trim()
         if text == "" { text = i18n.t(st.pt, "(empty response)", "(resposta vazia)") }
         if r.compact && !text.contains("✗") {

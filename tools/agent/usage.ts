@@ -3,7 +3,70 @@ import path from "node:path";
 import { providerLimits, type Provider } from "./limits.js";
 import { home, prefs, readJson, writeJson } from "./store.js";
 
-export type Spent = { in: number; out: number; requests: number };
+export type Spent = { in: number; out: number; requests: number; cacheRead?: number; cacheWrite?: number; reasoning?: number; estimated?: number };
+
+/**
+ * Tokens of one or more requests. `in` is what was read fresh, apart from the cache; `out` includes
+ * reasoning. A field the provider did not report stays missing. `estimated` counts the requests
+ * whose numbers (all or part) were guessed because the provider sent none.
+ */
+export type Tokens = { in: number; out: number; cacheRead?: number; cacheWrite?: number; reasoning?: number; requests: number; estimated: number };
+
+export const inputOf = (t: Tokens) => t.in + (t.cacheRead || 0) + (t.cacheWrite || 0);
+export const totalOf = (t: Tokens) => inputOf(t) + t.out;
+
+export function addTokens(a: Tokens | undefined, b: Tokens): Tokens {
+  const sum = (x?: number, y?: number) => (x === undefined && y === undefined ? undefined : (x || 0) + (y || 0));
+  return {
+    in: (a?.in || 0) + b.in, out: (a?.out || 0) + b.out,
+    cacheRead: sum(a?.cacheRead, b.cacheRead), cacheWrite: sum(a?.cacheWrite, b.cacheWrite), reasoning: sum(a?.reasoning, b.reasoning),
+    requests: (a?.requests || 0) + b.requests, estimated: (a?.estimated || 0) + b.estimated,
+  };
+}
+
+export const guessed = (input: number, output: number): Tokens => ({ in: input, out: output, requests: 1, estimated: 1 });
+const count = (v: unknown) => (typeof v === "number" ? v : undefined);
+
+/** Chat Completions: prompt_tokens already holds the cached part; completion_tokens the reasoning. */
+export function fromOpenAI(u: any): Tokens {
+  const cacheRead = count(u.prompt_tokens_details?.cached_tokens) ?? count(u.prompt_cache_hit_tokens);
+  const cacheWrite = count(u.prompt_tokens_details?.cache_write_tokens);
+  const reasoning = count(u.completion_tokens_details?.reasoning_tokens) ?? count(u.reasoning_tokens);
+  const prompt = u.prompt_tokens || 0;
+  let out = u.completion_tokens || 0;
+  // Some APIs (xAI) bill reasoning beside the completion: the total gives it away.
+  if (reasoning && u.total_tokens === prompt + out + reasoning) out += reasoning;
+  return { in: Math.max(prompt - (cacheRead || 0) - (cacheWrite || 0), 0), out, cacheRead, cacheWrite, reasoning, requests: 1, estimated: 0 };
+}
+
+/** Messages API: input_tokens leaves the cache out. */
+export function fromAnthropic(u: any): Tokens {
+  return {
+    in: u.input_tokens || 0, out: u.output_tokens || 0,
+    cacheRead: count(u.cache_read_input_tokens), cacheWrite: count(u.cache_creation_input_tokens),
+    reasoning: count(u.output_tokens_details?.thinking_tokens),
+    requests: 1, estimated: 0,
+  };
+}
+
+/** Marks the line that reports an answer's tokens; it is left out of what goes back to the model. */
+export const TOKEN_MARK = "Σ ";
+export const withoutTokenLines = (text: string) => text.split("\n").filter((l) => !l.startsWith(TOKEN_MARK)).join("\n").trimEnd();
+
+export function tokenLine(t: Tokens, pt: boolean) {
+  const n = (v: number) => v.toLocaleString(pt ? "pt-BR" : "en-US");
+  const all = t.estimated >= t.requests;
+  const mark = all ? "~" : "";
+  const parts = [`${pt ? "entrada" : "input"} ${mark}${n(t.in)}`];
+  if (t.cacheRead !== undefined) parts.push(`${pt ? "cache lido" : "cache read"} ${n(t.cacheRead)}`);
+  if (t.cacheWrite !== undefined) parts.push(`${pt ? "cache gravado" : "cache write"} ${n(t.cacheWrite)}`);
+  const thought = t.reasoning !== undefined ? ` (${pt ? "raciocínio" : "reasoning"} ${n(t.reasoning)})` : "";
+  parts.push(`${pt ? "saída" : "output"} ${mark}${n(t.out)}${thought}`);
+  parts.push(`total ${t.estimated ? "~" : ""}${n(totalOf(t))}`);
+  if (t.requests > 1) parts.push(`${t.requests} ${pt ? "pedidos" : "requests"}`);
+  if (t.estimated) parts.push(all ? (pt ? "estimativa: o provedor não informou" : "estimate: not reported by the provider") : (pt ? "inclui estimativa" : "includes estimates"));
+  return TOKEN_MARK + parts.join(" · ");
+}
 export type Ledger = { days: Record<string, Record<string, Spent>> };
 
 const file = () => path.join(home(), "usage.json");
@@ -21,13 +84,19 @@ export function day(at = new Date()) {
 let session = 0;
 export const sessionTotal = () => session;
 
-export function record(provider: string, input: number, output: number) {
+export function record(provider: string, t: Tokens) {
+  const input = inputOf(t);
+  const output = t.out;
   const l = ledger();
   const today = (l.days[day()] ??= {});
   const s = (today[provider] ??= { in: 0, out: 0, requests: 0 });
   s.in += input;
   s.out += output;
   s.requests += 1;
+  s.cacheRead = (s.cacheRead || 0) + (t.cacheRead || 0);
+  s.cacheWrite = (s.cacheWrite || 0) + (t.cacheWrite || 0);
+  s.reasoning = (s.reasoning || 0) + (t.reasoning || 0);
+  s.estimated = (s.estimated || 0) + t.estimated;
   session += input + output;
   // Three months are enough for the chart and keep the file small.
   for (const old of Object.keys(l.days).sort().slice(0, -90)) delete l.days[old];
@@ -146,7 +215,7 @@ export async function usageRows(pt: boolean, now = new Date(), providers?: Provi
   days.forEach((d, i) => rows.push(["d", "", `${d.toLocaleDateString(pt ? "pt-BR" : "en-US", { weekday: "short" }).padEnd(5)} ${bar(values[i] / most, 28)} ${short(values[i])}`]));
   rows.push(["h", "", ""], ["h", "", t("TODAY BY PROVIDER", "HOJE POR PROVEDOR")]);
   const by = Object.entries(l.days[day(now)] || {}).sort((a, b) => b[1].in + b[1].out - a[1].in - a[1].out);
-  for (const [name, s] of by) rows.push(["d", "", `${name.padEnd(12)} ↑ ${short(s.in).padStart(7)}  ↓ ${short(s.out).padStart(7)}  ${s.requests} ${t("requests", "pedidos")}`]);
+  for (const [name, s] of by) rows.push(["d", "", `${name.padEnd(12)} ↑ ${short(s.in).padStart(7)}  ↓ ${short(s.out).padStart(7)}  ${s.requests} ${t("requests", "pedidos")}${s.cacheRead ? `  · cache ${short(s.cacheRead)}` : ""}${s.reasoning ? `  · ${t("reasoning", "raciocínio")} ${short(s.reasoning)}` : ""}${s.estimated ? `  · ~ ${s.estimated} ${t("estimated", "estimados")}` : ""}`]);
   if (!by.length) rows.push(["d", "", t("Nothing used today.", "Nada usado hoje.")]);
   // At today's pace, when the daily limit ends.
   const hours = now.getHours() + now.getMinutes() / 60;

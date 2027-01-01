@@ -15,8 +15,8 @@ import { stopAll, toolsOf } from "./agent/extensions.js";
 import { panel, schedule, stopSchedules } from "./agent/panels.js";
 import { prefs } from "./agent/store.js";
 import { suggest } from "./agent/suggest.js";
-import { appendMessage, botById, hub, memoryOf, remember, setThreadState, type Bot, type HubRequest, type ThreadState } from "./agent/hub.js";
-import { exceeded, fit, record, sessionTotal, short, today, windowFor } from "./agent/usage.js";
+import { addUsage, appendMessage, botById, hub, memoryOf, remember, setThreadState, type Bot, type HubRequest, type ThreadState } from "./agent/hub.js";
+import { addTokens, estimate, exceeded, fit, guessed, inputOf, record, sessionTotal, short, today, tokenLine, windowFor, withoutTokenLines, type Tokens } from "./agent/usage.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_PATH = path.join(__dirname, "..", "config", "providers.json");
@@ -293,7 +293,18 @@ async function answer(cfg: ProvidersCfg, run: Run, turn: Turn, emit: (body: Reco
   // The bot's own folder and access win over those of the chat.
   const root = bot?.folder && existsSync(bot.folder) ? bot.folder : project;
   const mode = (turn.mode === "plan" ? "plan" : [bot?.access, turn.mode].find((m) => ["plan", "ask", "edits", "auto"].includes(String(m))) ?? "ask") as Mode;
-  const history = turn.history.map((m) => ({ ...m }));
+  // The token reports are for the user, not for the model.
+  const history = turn.history.map((m) => (m.role === "assistant" && typeof m.content === "string" ? { ...m, content: withoutTokenLines(m.content) } : { ...m }));
+  /** Everything this answer spent, over all its requests. */
+  let tokens: Tokens | undefined;
+  const count = (t: Tokens) => {
+    tokens = addTokens(tokens, t);
+    const total = addUsage(project, thread, bot?.id ?? "", t);
+    if (total) emit({ event: "spent", spent: total });
+  };
+  const report = () => {
+    if (tokens) say(`\n${tokenLine(tokens, lang === "pt")}\n`);
+  };
   const last = history[history.length - 1];
   if (last?.role === "user") last.content = attach(root, last.content);
   const persona = bot ? `Your name in this conversation is ${bot.name}.${bot.job ? `\nYour instructions:\n${bot.job}` : ""}` : "";
@@ -307,6 +318,9 @@ async function answer(cfg: ProvidersCfg, run: Run, turn: Turn, emit: (body: Reco
     const rpc = await runDaemonRpc({ cmd: "chat", workspace: root, model, messages: [...(persona ? [{ role: "user", content: persona }] : []), ...history].map(({ images, ...m }) => (images ? { ...m, content: `${m.content}\n[images: ${images}]` } : m)) });
     if (rpc.text) say(String(rpc.text));
     if (!rpc.ok && rpc.error) throw new Error(String(rpc.error));
+    // The agent-host reports no usage today; if it starts to, that wins over the guess.
+    count(rpc.usage ? { ...guessed(0, 0), estimated: 0, ...(rpc.usage as Partial<Tokens>) } : guessed(estimate(history), estimate(String(rpc.text || ""))));
+    report();
     return text;
   }
   // A conta Grok Build conversa pela API da xAI.
@@ -369,9 +383,10 @@ async function answer(cfg: ProvidersCfg, run: Run, turn: Turn, emit: (body: Reco
       mode,
       ctx: { root, signal: controller.signal, firecrawlKey: process.env.FIRECRAWL_API_KEY || loadCreds(cfg).firecrawl || "" },
       events: {
-        usage: (input, output) => {
-          record(providerId, input, output);
-          meter(input + output, window);
+        usage: (t) => {
+          record(providerId, t);
+          count(t);
+          meter(inputOf(t) + t.out, window);
           if (exceeded()) controller.abort(new Error("limit"));
         },
         token: say,
@@ -404,9 +419,11 @@ async function answer(cfg: ProvidersCfg, run: Run, turn: Turn, emit: (body: Reco
       },
     });
     summary();
+    report();
     return text;
   } catch (e) {
     summary();
+    report();
     throw Object.assign(e as Error, { partial: text });
   }
 }
@@ -429,7 +446,7 @@ async function room(cfg: ProvidersCfg, run: Run, msg: Record<string, unknown>, t
   const members = ids.split(",").map((id) => botById(id)).filter((b): b is Bot => !!b);
   if (members.length < 2) throw new Error(tr("A room needs two bots or more", "A sala precisa de dois bots ou mais"));
   const turns = Math.min(Math.max(Number(limit) || members.length * 2, 1), 24);
-  const log = ((msg.messages || []) as (ChatMsg & { bot?: string; who?: string })[]).map((m) => ({ role: m.role, content: m.content, images: m.images, bot: m.bot ?? "" }));
+  const log = ((msg.messages || []) as (ChatMsg & { bot?: string; who?: string })[]).map((m) => ({ role: m.role, content: m.role === "assistant" ? withoutTokenLines(String(m.content)) : m.content, images: m.images, bot: m.bot ?? "" }));
   let passes = 0;
   for (let i = 0; i < turns || run.said.length; i++) {
     // What the user said during the last turn is read by the next one.
@@ -461,11 +478,11 @@ async function room(cfg: ProvidersCfg, run: Run, msg: Record<string, unknown>, t
       }
       throw Object.assign(e as Error, { partial: "" });
     }
-    text ||= tr("(empty response)", "(resposta vazia)");
-    log.push({ role: "assistant", content: text, images: "", bot: bot.id });
+    if (!withoutTokenLines(text).trim()) text = `${tr("(empty response)", "(resposta vazia)")}\n${text}`;
+    log.push({ role: "assistant", content: withoutTokenLines(text), images: "", bot: bot.id });
     appendMessage(run.project, thread, { role: "assistant", who: bot.name, content: text, bot: bot.id });
     emit({ event: "turn", bot: bot.id, who: bot.name, text });
-    passes = /^PASS\.?$/i.test(text) ? passes + 1 : 0;
+    passes = /^PASS\.?$/i.test(withoutTokenLines(text).trim()) ? passes + 1 : 0;
     if (passes >= members.length && !run.said.length) break;
     if (run.controller.signal.aborted) break;
   }
@@ -537,6 +554,8 @@ async function handleSuggest(cfg: ProvidersCfg, id: number, msg: Record<string, 
   suggesting = controller;
   try {
     const text = await suggest({
+      // Suggestions belong to no conversation, but they cost tokens all the same.
+      usage: (t) => record(provider.id, t),
       wire: provider.wire === "anthropic_messages" ? "anthropic" : "openai",
       baseUrl: provider.wire === "anthropic_messages" && !/\/v1\/?$/.test(provider.baseUrl) ? provider.baseUrl.replace(/\/$/, "") + "/v1" : provider.baseUrl,
       apiKey,

@@ -18,6 +18,8 @@ pub class Run {
     room: bool
     compact: bool
     workspace: string
+    /// What the conversation has spent so far, as the harness words it.
+    spent: string
 }
 
 /// A finished turn of a room, waiting to enter the conversation on screen.
@@ -37,6 +39,8 @@ pub class HarnessSession {
     pending_text: string
     runs: Vec<Run>
     spoken: Vec<Spoken>
+    /// Tokens of the conversation on screen.
+    spent: string
     lang: string
     mode: string
     permission: string
@@ -81,6 +85,7 @@ pub func HarnessSession offline() {
         pending_text: "",
         runs: [],
         spoken: [],
+        spent: "",
         lang: "en",
         mode: "ask",
         permission: "",
@@ -176,7 +181,9 @@ func void run_line(mut s: HarnessSession, line: string) {
     at = run_at(s, thread)
     if at < 0 { return }
     mut r = s.runs[at]
-    if line.contains("\"event\":\"token\"") {
+    if line.contains("\"event\":\"spent\"") {
+        r.spent = parse_json_string(line, "spent")
+    } else if line.contains("\"event\":\"token\"") {
         r.text = r.text + parse_json_string(line, "text")
     } else if line.contains("\"event\":\"permission\"") {
         r.permission = parse_json_string(line, "detail")
@@ -295,7 +302,7 @@ pub func void request_set_key(mut s: HarnessSession, provider: string, key: stri
 }
 
 pub func void send_chat(mut s: HarnessSession, provider: string, model: string, workspace: string, bot: string, who: string, thread: string, compact: bool, messages: string) {
-    mut run = Run { thread: thread, bot: bot, who: who, text: "", permission: "", finished: false, at: now_ms(), room: bot.starts_with("room:"), compact: compact, workspace: workspace }
+    mut run = Run { thread: thread, bot: bot, who: who, text: "", permission: "", finished: false, at: now_ms(), room: bot.starts_with("room:"), compact: compact, workspace: workspace, spent: "" }
     if s.handle < 0 || !proc_alive(s.handle) {
         run.text = s.lang == "pt" ? "✗ o agente não está rodando (npm install no openbuild)" : "✗ the agent process is not running (run npm install in openbuild)"
         run.finished = true

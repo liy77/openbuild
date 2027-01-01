@@ -200,6 +200,8 @@ pub func int input_width(lay: layout.Layout) {
 }
 
 pub func string chat_header(st: AppState) {
+    // What this conversation has spent comes first, where narrow windows keep it.
+    spent = st.harness.spent == "" ? "" : "Σ " + st.harness.spent + " · "
     if st.catalog.ids.len() == 0 { return " " + icons.agent(st.nerd) + "agent" }
     pi = providers.clamp_index(st.provider_sel, st.catalog.ids.len())
     models = providers.models_for(st.catalog, pi)
@@ -207,10 +209,10 @@ pub func string chat_header(st: AppState) {
     mut mode = i18n.t(st.pt, "ask before changes", "pergunta antes de mudar")
     if st.harness.mode == "plan" { mode = i18n.t(st.pt, "plan (read only)", "plano (só leitura)") }
     if st.harness.mode == "auto" { mode = i18n.t(st.pt, "auto (no prompts)", "automático (sem perguntar)") }
-    if st.ux.hub.bot.starts_with("room:") { return " " + icons.agent(st.nerd) + data.room_name(st, st.ux.hub.bot) + " · " + mode + "  ⇧Tab" }
+    if st.ux.hub.bot.starts_with("room:") { return " " + icons.agent(st.nerd) + spent + data.room_name(st, st.ux.hub.bot) + " · " + mode + "  ⇧Tab" }
     bot = hubstate.bot_at(st.ux.hub, st.ux.hub.bot)
     who = bot < 0 ? "" : st.ux.hub.bots[bot].name + " · "
-    return " " + icons.agent(st.nerd) + who + st.catalog.labels[pi] + " · " + model + " · " + mode + "  ⇧Tab"
+    return " " + icons.agent(st.nerd) + spent + who + st.catalog.labels[pi] + " · " + model + " · " + mode + "  ⇧Tab"
 }
 
 /// As abas cujas linhas vêm do harness.
@@ -515,6 +517,7 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
                 mut fg = p.text
                 if line.head { fg = line.mine ? p.accent : p.mocida }
                 else if line.text.trim().starts_with("⎿ error") || line.text.trim().starts_with("⎿ denied") { fg = p.err }
+                else if util.starts_with(line.text, "  Σ ") { fg = p.muted }
                 else if util.starts_with(line.text, "  ● ") || line.text.trim().starts_with("⎿") { fg = p.muted }
                 else if util.starts_with(line.text, "  ✗") { fg = p.err }
                 else if st.thinking && line.text.contains("▒") { fg = motion.gradient((now_ms() / 30) % 100) }

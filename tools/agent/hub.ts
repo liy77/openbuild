@@ -4,13 +4,16 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync } from "node:
 import { homedir } from "node:os";
 import path from "node:path";
 import { home, readJson, writeJson } from "./store.js";
+import { addTokens, short, totalOf, type Tokens } from "./usage.js";
 
 export const ICONS = 12;
 export const COLORS = 8;
 
 type Message = { role: string; who: string; content: string; images: string; bot: string };
 export type ThreadState = "" | "working" | "approval" | "done" | "error" | "stopped";
-type Thread = { id: string; title: string; bot: string; updated: number; messages: Message[]; state?: ThreadState };
+type Thread = { id: string; title: string; bot: string; updated: number; messages: Message[]; state?: ThreadState;
+  /** Everything this conversation has spent, kept apart from its messages so summaries keep it. */
+  usage?: Tokens; byBot?: Record<string, Tokens> };
 type Project = { id: string; path: string; name: string; icon: number; color: number; hidden?: boolean; threads: Thread[] };
 export type Bot = {
   id: string; name: string; job: string; sprite: number; color: number; hat: number; provider: string; model: string;
@@ -63,6 +66,27 @@ export function appendMessage(workspace: string, thread: string, message: { role
   t.messages = [...(replace ? [] : t.messages), { ...message, images: "" }];
   t.updated = Date.now();
   saveProjects(projects);
+}
+
+const amount = (t: Tokens) => `${t.estimated ? "~" : ""}${short(totalOf(t))}`;
+
+/** A conversation's total, with each bot's share when more than one spoke. */
+function spent(t: Thread) {
+  if (!t.usage) return "";
+  const shares = Object.entries(t.byBot || {});
+  const names = loadBots();
+  return amount(t.usage) + (shares.length > 1 ? ` (${shares.map(([id, u]) => `${names.find((b) => b.id === id)?.name ?? id} ${amount(u)}`).join(" · ")})` : "");
+}
+
+/** Counts one request into a conversation and returns what it has spent so far. */
+export function addUsage(workspace: string, thread: string, bot: string, tokens: Tokens) {
+  const projects = loadProjects();
+  const t = projects.find((p) => p.id === idOf(workspace))?.threads.find((x) => x.id === thread);
+  if (!t) return "";
+  t.usage = addTokens(t.usage, tokens);
+  if (bot) (t.byBot ??= {})[bot] = addTokens(t.byBot[bot], tokens);
+  saveProjects(projects);
+  return spent(t);
 }
 
 /** Where a conversation stands, written as the turn goes. */
@@ -190,8 +214,8 @@ export function hub(req: HubRequest): HubReply {
       }));
       if (p && !p.hidden && target && messages.length) {
         const title = (messages.find((m) => m.role === "user")?.content ?? "").replace(/\s+/g, " ").trim().slice(0, 48);
-        const state = p.threads.find((t) => t.id === target)?.state;
-        const thread: Thread = { id: target, title: title || "…", bot: req.bot ?? "", updated: Date.now(), messages, state };
+        const old = p.threads.find((t) => t.id === target);
+        const thread: Thread = { id: target, title: title || "…", bot: req.bot ?? "", updated: Date.now(), messages, state: old?.state, usage: old?.usage, byBot: old?.byBot };
         p.threads = [thread, ...p.threads.filter((t) => t.id !== target)].slice(0, 50);
         write = true;
       }
@@ -200,7 +224,7 @@ export function hub(req: HubRequest): HubReply {
     case "thread": {
       const t = current()?.threads.find((x) => x.id === target);
       if (t) {
-        out.thread = `${t.id}¦${cell(t.bot)}`;
+        out.thread = `${t.id}¦${cell(t.bot)}¦${cell(spent(t))}`;
         out.messages = rows(t);
         // Opening a finished conversation is what marks it as seen.
         if (t.state === "done") {
@@ -214,10 +238,10 @@ export function hub(req: HubRequest): HubReply {
       // Each bot goes back to its own last conversation in this project.
       const t = current()?.threads.find((x) => x.bot === target);
       if (t) {
-        out.thread = `${t.id}¦${cell(t.bot)}`;
+        out.thread = `${t.id}¦${cell(t.bot)}¦${cell(spent(t))}`;
         out.messages = rows(t);
       } else {
-        out.thread = `new¦${cell(target)}`;
+        out.thread = `new¦${cell(target)}¦`;
         out.messages = "";
       }
       break;
@@ -307,7 +331,7 @@ export function hub(req: HubRequest): HubReply {
     projects: shown.map((p) => row(p.id, p.name, p.path, p.icon, p.color, p.id === here ? 1 : 0, p.threads.length)).join("\n"),
     // A turn left "working" by a process that is gone was stopped.
     threads: (shown.find((p) => p.id === here)?.threads ?? []).slice(0, 8)
-      .map((t) => row(t.id, t.bot, (t.state === "working" || t.state === "approval") && !req.live?.includes(t.id) ? "stopped" : t.state ?? "", t.title)).join("\n"),
+      .map((t) => row(t.id, t.bot, (t.state === "working" || t.state === "approval") && !req.live?.includes(t.id) ? "stopped" : t.state ?? "", t.usage ? amount(t.usage) : "", t.title)).join("\n"),
     bots: bots.map((b) => row(b.id, b.name, b.sprite, b.color, b.hat, b.provider, b.model, b.job,
       b.effort ?? "", b.access ?? "", (b.tools ?? GROUPS).join(","), b.folder ?? "", notes(b.id))).join("\n"),
   };

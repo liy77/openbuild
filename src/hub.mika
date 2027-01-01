@@ -35,7 +35,10 @@ pub func void take_thread(mut st: AppState) {
     id = at < 0 ? head : head.slice(0, at)
     // A bot without a conversation here starts an empty one.
     st.ux.hub.thread = id == "new" ? "" : id
-    st.ux.hub.bot = at < 0 ? "" : head.slice(at + 2, head.byte_len())
+    rest = at < 0 ? "" : head.slice(at + 2, head.byte_len())
+    end = util.find_sub(rest, "¦")
+    st.ux.hub.bot = end < 0 ? rest : rest.slice(0, end)
+    st.harness.spent = end < 0 ? "" : rest.slice(end + 2, rest.byte_len())
     mut out: Vec<chat.Message> = []
     for line in util.split_lines(st.harness.hub_messages) {
         c = hubstate.message_cells(line)
@@ -56,6 +59,7 @@ pub func bool select_bot(mut st: AppState, id: string) {
     st.messages = []
     st.chat_scroll = 0
     st.thinking = false
+    st.harness.spent = ""
     follow_bot(st)
     request(st, "botthread", id, "", "")
     return true

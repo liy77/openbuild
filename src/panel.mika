@@ -58,7 +58,7 @@ pub func Vec<Row> rows(st: AppState) {
             t = hub.threads[j]
             mut mark = t.id == hub.thread ? "▸ " : "· "
             if t.bot.starts_with("room:") { mark = mark + "⇄ " }
-            out.push(plain(ends("  " + mark + state_mark(t.state, pt) + t.title, "×", width), "thread", j))
+            out.push(plain(ends("  " + mark + state_mark(t.state, pt) + t.title, t.tokens == "" ? "×" : t.tokens + " ×", width), "thread", j))
         }
     }
     out.push(plain("", "space", 0))

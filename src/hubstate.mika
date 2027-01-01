@@ -17,6 +17,8 @@ pub class Thread {
     bot: string
     /// "", working, approval, done, error or stopped.
     state: string
+    /// Tokens spent, as shown ("12.3k", "~800"); empty when none.
+    tokens: string
     title: string
 }
 
@@ -83,8 +85,8 @@ pub func void apply(mut h: Hub, projects: string, threads: string, bots: string)
     h.projects = p
     mut t: Vec<Thread> = []
     for line in util.split_lines(threads) {
-        c = cells(line, 4)
-        t.push(Thread { id: c[0], bot: c[1], state: c[2], title: c[3] })
+        c = cells(line, 5)
+        t.push(Thread { id: c[0], bot: c[1], state: c[2], tokens: c[3], title: c[4] })
     }
     h.threads = t
     mut b: Vec<Bot> = []
@@ -109,9 +111,9 @@ pub func Vec<string> message_cells(line: string) {
 
 test "rows become projects, threads and bots" {
     mut h = blank()
-    apply(h, "a1¦demo¦C:\\demo¦3¦2¦1¦4", "t1¦rivet¦done¦first question", "rivet¦Rivet¦0¦0¦1¦¦¦do it now¦high¦edits¦read,web¦¦2")
+    apply(h, "a1¦demo¦C:\\demo¦3¦2¦1¦4", "t1¦rivet¦done¦~1.2k¦first question", "rivet¦Rivet¦0¦0¦1¦¦¦do it now¦high¦edits¦read,web¦¦2")
     assert h.projects.len() == 1 && h.projects[0].icon == 3 && h.projects[0].active
-    assert h.threads[0].title == "first question" && h.threads[0].state == "done"
+    assert h.threads[0].title == "first question" && h.threads[0].state == "done" && h.threads[0].tokens == "~1.2k"
     assert h.bots[0].effort == "high" && h.bots[0].tools == "read,web" && h.bots[0].notes == 2
     assert h.bots[0].job == "do it now" && bot_at(h, "rivet") == 0 && bot_at(h, "x") == -1
     assert message_cells("user¦You¦¦¦a ¦ b")[4] == "a ¦ b"
