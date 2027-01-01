@@ -453,7 +453,10 @@ pub class Permit {
 }
 
 pub func Vec<Permit> permit_buttons(st: AppState, lay: layout.Layout) {
-    labels = [i18n.t(st.pt, " Decline n ", " Recusar n "), i18n.t(st.pt, " Always in this chat a ", " Sempre nesta conversa a "), i18n.t(st.pt, " Approve y ", " Aprovar y ")]
+    labels = [i18n.t(st.pt, " Decline ^N ", " Recusar ^N "), i18n.t(st.pt, " Always in this chat ^A ", " Sempre nesta conversa ^A "), i18n.t(st.pt, " Approve ^Y ", " Aprovar ^Y ")]
+    // A narrow panel keeps the three buttons with their shortcuts only.
+    if lay.center < 60 { labels = [" No ^N ", " All ^A ", " Yes ^Y "] }
+    if lay.center < 60 && st.pt { labels = [" Não ^N ", " Tudo ^A ", " Sim ^Y "] }
     answers = ["no", "always", "yes"]
     mut total = 0
     for label in labels { total += util.width_of(label) + 1 }
@@ -484,7 +487,7 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
                 mut title = i18n.t(st.pt, " message · Enter sends ", " mensagem · Enter envia ")
                 if st.thinking { title = i18n.t(st.pt, " working · Esc cancels ", " trabalhando · Esc cancela ") }
                 if st.key_capture { title = i18n.t(st.pt, " API key ", " chave de API ") }
-                if st.harness.permission != "" { title = i18n.t(st.pt, " allow? ", " permitir? ") }
+                if st.harness.permission != "" { title = lay.center >= 90 ? i18n.t(st.pt, " allow? click or Ctrl ", " permitir? clique ou Ctrl ") : " ? " }
                 if st.thinking && st.ux.hub.bot.starts_with("room:") && st.harness.permission == "" { title = i18n.t(st.pt, " the bots are talking · Enter steps in · Esc stops ", " os bots estão conversando · Enter intervém · Esc para ") }
                 frame(term, x, row, w - 1, 1, title, st.focus_pane == PANE_EDITOR ? p.accent : p.border)
                 if st.harness.permission != "" {

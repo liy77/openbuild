@@ -308,6 +308,21 @@ pub func void send_chat(mut s: HarnessSession, provider: string, model: string, 
     _ = proc_write_line(s.handle, jsonline.harness_chat(id, provider, model, workspace, s.lang, s.mode, bot, who, thread, compact, messages))
 }
 
+/// The answer a key gives to a pending approval, or "". Only Ctrl combinations approve, so that
+/// typing a sentence can never do it: Ctrl+Y once, Ctrl+A always in this chat, Ctrl+N declines.
+pub func string permit_key(key: int) {
+    if key == 25 { return "yes" }
+    if key == 1 { return "always" }
+    if key == 14 { return "no" }
+    return ""
+}
+
+test "typing never answers an approval" {
+    for key in 32..127 { assert permit_key(key) == "" }
+    assert permit_key(13) == "" && permit_key(9) == ""
+    assert permit_key(25) == "yes" && permit_key(1) == "always" && permit_key(14) == "no"
+}
+
 /// The number after `"field":`, or -1.
 func int parse_json_int(line: string, field: string) {
     needle = "\"" + field + "\":"

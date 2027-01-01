@@ -1459,11 +1459,11 @@ func void handle_key(mut st: AppState, key: int) {
         }
         if key == Key::escape() && st.ux.media.attach.len() > 0 { gallery.drop_last(st.ux.media); return }
     }
-    // y, a, n and Esc answer the request; shortcuts still work, so another chat can be opened meanwhile.
+    // Ctrl+Y, Ctrl+A, Ctrl+N or a click answer the request (Esc declines). Typed letters do
+    // nothing, and other shortcuts still work, so another chat can be opened meanwhile.
     if st.harness.permission != "" && st.view == VIEW_AGENT_CHAT && !st.palette_open {
-        if key == 121 { chat_session.control(st.harness, "permit", "yes", st.ux.hub.thread); return }
-        if key == 97 { chat_session.control(st.harness, "permit", "always", st.ux.hub.thread); return }
-        if key == 110 || key == Key::escape() { chat_session.control(st.harness, "permit", "no", st.ux.hub.thread); return }
+        answer = key == Key::escape() ? "no" : chat_session.permit_key(key)
+        if answer != "" { chat_session.control(st.harness, "permit", answer, st.ux.hub.thread); return }
         if key >= 32 && key < 127 { return }
     }
     if (key == 16 && !st.lsp.completion_open) || key == 5 { open_palette(st, ""); return }
