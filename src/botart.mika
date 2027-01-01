@@ -3,11 +3,11 @@
 // fica o glifo de pixels.mika.
 import { env } from @std
 
-/// O Windows Terminal desenha Sixel; `OPENBUILD_SIXEL` liga (1) ou desliga (0).
+/// Só com `OPENBUILD_SIXEL=1`: ligado por padrão, a tela podia ficar só com as imagens.
 pub func bool supported() {
     forced = env("OPENBUILD_SIXEL")
     if forced != "" { return forced == "1" }
-    return env("WT_SESSION") != ""
+    return false
 }
 
 /// A pose no instante `t`: 0 aberto, 1 piscando, 2 e 3 olhando de lado, 4 pulando.

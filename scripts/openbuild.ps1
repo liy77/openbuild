@@ -105,7 +105,7 @@ try {
 } catch { $portUp = $false }
 
 if (-not $portUp) {
-    Start-Process -WindowStyle Hidden -WorkingDirectory $Root -FilePath "npm" -ArgumentList @("run", "acp") | Out-Null
+    Start-Process -WindowStyle Hidden -WorkingDirectory $Root -FilePath "npm.cmd" -ArgumentList @("run", "acp") | Out-Null
 }
 
 $runBackend = "native"
