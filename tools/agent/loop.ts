@@ -1,6 +1,6 @@
 /** Laço do agente: modelo → ferramentas → modelo, nos dois formatos de API. */
 import { setTimeout as sleep } from "node:timers/promises";
-import { toolsFor, execute, describe, TOOLS, type Mode, type ToolContext, type ToolSpec } from "./tools.js";
+import { toolsFor, execute, describe, diffOf, groupOf, TOOLS, type Mode, type ToolContext, type ToolSpec } from "./tools.js";
 import { runHooks, type Hook } from "./extensions.js";
 import { noteHeaders } from "./limits.js";
 import { estimate } from "./usage.js";
@@ -25,6 +25,10 @@ export type Turn = {
   ctx: ToolContext;
   events: Events;
   maxSteps: number;
+  /** Tool groups the bot may use; missing means all. */
+  allowed?: string[];
+  /** Reasoning effort; empty sends nothing. */
+  effort?: string;
   /** Context window of the model, in tokens. */
   window: number;
   extra: { specs: ToolSpec[]; calls: Map<string, (input: any) => Promise<string>>; hooks: Hook[] };
@@ -33,7 +37,8 @@ export type Turn = {
 /** As ferramentas próprias mais as das extensões; no modo plano, só leitura. */
 function offered(turn: Turn) {
   const extra = turn.extra.specs.filter((t) => turn.mode !== "plan" || !t.risky);
-  return [...toolsFor(turn.mode), ...extra];
+  const own = (t: ToolSpec) => t.name === "remember" || !turn.allowed || turn.allowed.includes(groupOf(t.name));
+  return [...toolsFor(turn.mode), ...extra].filter(own);
 }
 
 async function* sse(res: Response) {
@@ -104,8 +109,11 @@ async function useTool(turn: Turn, name: string, input: Record<string, any>): Pr
   const line = describe(name, input);
   const spec = offered(turn).find((t) => t.name === name);
   try {
-    if (!spec) throw new Error([...TOOLS, ...turn.extra.specs].some((t) => t.name === name) ? "not allowed in plan mode" : `unknown tool ${name}`);
-    if (spec.risky && turn.mode === "ask" && !(await turn.events.permit(line))) {
+    if (!spec) throw new Error([...TOOLS, ...turn.extra.specs].some((t) => t.name === name) ? "not allowed for this chat" : `unknown tool ${name}`);
+    const diff = diffOf(name, input, turn.ctx.root);
+    if (diff) turn.events.tool(diff);
+    const asks = turn.mode === "ask" || (turn.mode === "edits" && groupOf(name) !== "write");
+    if (spec.risky && asks && !(await turn.events.permit(line))) {
       turn.events.tool(`✗ ${line} (denied)`);
       return { out: "The user denied this call.", failed: true };
     }
@@ -128,7 +136,7 @@ async function openai(turn: Turn) {
   const tools = offered(turn).map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
   for (let step = 0; step < turn.maxSteps; step++) {
     prune(messages, turn.window);
-    const res = await post(turn, { Authorization: `Bearer ${turn.apiKey}` }, { model: turn.model, messages, tools, stream: true, stream_options: { include_usage: true } });
+    const res = await post(turn, { Authorization: `Bearer ${turn.apiKey}` }, { model: turn.model, messages, ...(tools.length ? { tools } : {}), ...(turn.effort ? { reasoning_effort: turn.effort } : {}), stream: true, stream_options: { include_usage: true } });
     let reported: any = null;
     let content = "";
     const calls: { id: string; type: "function"; function: { name: string; arguments: string } }[] = [];
@@ -171,7 +179,7 @@ async function anthropic(turn: Turn) {
     prune(messages, turn.window);
     const res = await post(turn, headers, {
       model: turn.model, max_tokens: 32000, system: turn.system, messages, tools, stream: true,
-      cache_control: { type: "ephemeral" }, ...(fallback ? { fallbacks: "default" } : {}),
+      cache_control: { type: "ephemeral" }, ...(fallback ? { fallbacks: "default" } : {}), ...(turn.effort ? { output_config: { effort: turn.effort } } : {}),
     });
     let blocks: any[] = [];
     let stop = "";

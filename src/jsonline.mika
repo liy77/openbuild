@@ -82,8 +82,8 @@ pub func string harness_set_key(id: int, provider: string, key: string) {
 }
 
 /// `messages` são objetos já montados com `message`.
-pub func string harness_chat(id: int, provider: string, model: string, workspace: string, lang: string, mode: string, bot: string, messages: string) {
-    return "{\"id\":" + "${id}" + ",\"cmd\":\"chat\",\"bot\":\"" + escape(bot) + "\",\"mode\":\"" + mode + "\",\"lang\":\"" + lang + "\",\"provider\":\"" + escape(provider) + "\",\"model\":\"" + escape(model)
+pub func string harness_chat(id: int, provider: string, model: string, workspace: string, lang: string, mode: string, bot: string, thread: string, messages: string) {
+    return "{\"id\":" + "${id}" + ",\"cmd\":\"chat\",\"thread\":\"" + escape(thread) + "\",\"bot\":\"" + escape(bot) + "\",\"mode\":\"" + mode + "\",\"lang\":\"" + lang + "\",\"provider\":\"" + escape(provider) + "\",\"model\":\"" + escape(model)
         + "\",\"workspace\":\"" + escape(workspace) + "\",\"messages\":[" + messages + "]}"
 }
 

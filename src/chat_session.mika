@@ -255,7 +255,7 @@ pub func void request_set_key(mut s: HarnessSession, provider: string, key: stri
     _ = proc_write_line(s.handle, jsonline.harness_set_key(id, provider, key))
 }
 
-pub func void send_chat(mut s: HarnessSession, provider: string, model: string, workspace: string, bot: string, messages: string) {
+pub func void send_chat(mut s: HarnessSession, provider: string, model: string, workspace: string, bot: string, thread: string, messages: string) {
     s.busy = true
     s.finished = false
     s.pending_text = ""
@@ -266,7 +266,7 @@ pub func void send_chat(mut s: HarnessSession, provider: string, model: string, 
     }
     id = s.next_id
     s.next_id += 1
-    _ = proc_write_line(s.handle, jsonline.harness_chat(id, provider, model, workspace, s.lang, s.mode, bot, messages))
+    _ = proc_write_line(s.handle, jsonline.harness_chat(id, provider, model, workspace, s.lang, s.mode, bot, thread, messages))
 }
 
 /// The number after `"field":`, or -1.

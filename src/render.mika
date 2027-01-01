@@ -17,6 +17,7 @@ import data from "./data.mika"
 import motion from "./motion.mika"
 import pixels from "./pixels.mika"
 import botart from "./botart.mika"
+import mascot from "./mascot.mika"
 import hub from "./hub.mika"
 import hubstate from "./hubstate.mika"
 import {
@@ -267,63 +268,40 @@ pub func int scene_rows(st: AppState) {
     return room < 6 || st.edit_width < 30 ? 0 : min(room, 10) + 1
 }
 
-/// Imagem só sobre um fundo conhecido: o tema "terminal" não diz qual é o dele.
-func bool drawn(st: AppState) {
-    return st.ux.sixel && theme.Palette::current().bg >= 0
-}
-
-func void bot_image(mut st: AppState, row: int, col: int, index: int, back: int, size: int) {
-    bot = st.ux.hub.bots[index]
-    busy = st.thinking && bot.id == st.ux.hub.bot
-    pose = botart.pose(now_ms(), index, busy)
-    color = pixels.tint(bot.color) - 16777216
-    key = "${bot.sprite}.${pose}.${color}.${back}.${size}"
-    mut at = util.index_of(st.ux.art_keys, key)
-    if at < 0 {
-        if st.ux.art_keys.len() >= 160 {
-            st.ux.art_keys = []
-            st.ux.art_data = []
-        }
-        st.ux.art_keys.push(key)
-        st.ux.art_data.push(botart.sixel(bot.sprite, pose, color, back - 16777216, size))
-        at = st.ux.art_keys.len() - 1
-    }
-    botart.show(row, col, st.ux.art_data[at])
-}
-
-/// As imagens dos bots, depois do quadro. O que cobre a célula as apaga.
-pub func void bot_images(mut st: AppState, term: Terminal) {
-    if !drawn(st) || st.palette_open { return }
-    lay = layout.of(term.width(), term.height(), st.left_collapsed, st.right_collapsed, st.ux.left_w, st.ux.right_w)
-    p = theme.Palette::current()
-    _ = term.flush()
-    if st.ux.hub.studio != "" && st.ux.hub.studio != "add" {
-        at = hubstate.bot_at(st.ux.hub, st.ux.hub.studio)
-        if at >= 0 { bot_image(st, layout.ROW_BODY + 1, lay.center_x + 2, at, p.bg, 40) }
-    }
-    if st.left_collapsed || lay.left < 12 { return }
-    side = panel.rows(st)
-    for i in 0..lay.rows {
-        at = st.agent_scroll + i
-        if at >= side.len() { break }
-        if side[at].kind != "bot" { continue }
-        row = layout.ROW_BODY + i
-        mut back = p.bg
-        if at == st.agent_sel && st.focus_pane == PANE_AGENTS { back = p.select }
-        if hovered(st, row, 1, lay.left) { back = p.hover }
-        bot_image(st, row, 2, side[at].index, back, 20)
-    }
-}
-
-/// O glifo do bot; trabalhando, ele troca de desenho e pisca a cor.
-func void face(term: Terminal, st: AppState, row: int, col: int, index: int, bg: int, working: bool) {
+/// O mascote do bot: uma linha na lista e no chat, quatro no editor.
+func void face(term: Terminal, st: AppState, row: int, col: int, index: int, bg: int, working: bool, scale: int, part: int) {
     if index < 0 || index >= st.ux.hub.bots.len() { return }
     bot = st.ux.hub.bots[index]
-    frame = working ? now_ms() / 240 : 0
-    _ = term.cursor_to(row, col)
-    // Com imagem, a célula fica vazia e bot_images desenha por cima.
-    mark = drawn(st) ? "  " : pixels.glyph(bot.sprite, st.nerd, frame)
-    _ = term.styled(mark, pixels.tint(bot.color), bg, frame % 2 == 1 ? 1 : 0)
+    mascot.draw_row(term, row, col, bot.sprite, botart.pose(now_ms(), index, working), bot.color, bg, scale, part)
+}
+
+/// O fundo de um bloco de código: neutro, ou tingido no diff.
+func int block_bg(kind: int) {
+    p = theme.Palette::current()
+    // O tema "terminal" não diz qual é o fundo: fica o dele.
+    if p.bg < 0 { return -1 }
+    rgb = p.bg - 16777216
+    light = (rgb / 65536) + (rgb / 256) % 256 + rgb % 256 > 380
+    if kind == chat.ADD_ROW { return 16777216 + (light ? 14218718 : 1322533) }
+    if kind == chat.DEL_ROW { return 16777216 + (light ? 16572894 : 3939100) }
+    return p.line
+}
+
+/// Uma linha de bloco: o fundo vai até a borda e o código leva as cores dos tokens.
+func void block_line(term: Terminal, st: AppState, row: int, col: int, width: int, line: chat.Line, slot: int) {
+    p = theme.Palette::current()
+    bg = block_bg(line.color)
+    mut fg = p.text
+    if line.color == chat.LABEL_ROW { fg = p.muted }
+    if line.color == chat.ADD_ROW { fg = p.ok }
+    if line.color == chat.DEL_ROW { fg = p.err }
+    put(term, row, col, "   ", fg, -1, 0)
+    put(term, row, col + 3, util.pad_right(line.text, max(width - 4, 1)), fg, bg, line.color == chat.LABEL_ROW ? 1 : 0)
+    put(term, row, col + width - 1, " ", fg, -1, 0)
+    if line.code != "" {
+        _ = term.cursor_to(row, col + 3 + line.state_col)
+        highlight.paint_span(term, st.ux.colored, slot, line.text, line.code, line.state, line.state_col, line.text.byte_len(), bg)
+    }
 }
 
 /// A cena do carregamento na tela inicial; parada depois de pronto.
@@ -357,11 +335,12 @@ func void draw_studio(term: Terminal, st: AppState, lay: layout.Layout) {
     bot = st.ux.hub.bots[at]
     put(term, layout.ROW_BODY, x, util.pad_right(util.clip_ascii(" " + bot.name + i18n.t(st.pt, "   ↑↓ choose · ←→ change · Enter edit · Esc close", "   ↑↓ escolher · ←→ mudar · Enter editar · Esc fechar"), w), w), p.banner_fg, p.banner_bg, 1)
     top = studio_top(lay)
-    if !drawn(st) { face(term, st, layout.ROW_BODY + 2, x + 2, at, -1, false) }
+    for part in 0..4 { face(term, st, layout.ROW_BODY + 1 + part, x + 2, at, -1, false, 2, part) }
     list = hub.entries(st)
-    for i in 0..list.len() {
-        row = layout.ROW_BODY + top + i
-        if top + i >= lay.rows { break }
+    first = studio_first(st, lay)
+    for i in first..list.len() {
+        row = layout.ROW_BODY + top + i - first
+        if top + i - first >= lay.rows { break }
         entry = list[i]
         if st.ux.hub.ask == entry.key {
             put(term, row, x + 1, "› ", p.accent, -1, 1)
@@ -374,9 +353,14 @@ func void draw_studio(term: Terminal, st: AppState, lay: layout.Layout) {
     }
 }
 
+/// O primeiro campo à vista: a lista rola para o escolhido caber.
+pub func int studio_first(st: AppState, lay: layout.Layout) {
+    return max(st.ux.hub.row - (lay.rows - studio_top(lay) - 1), 0)
+}
+
 /// A linha do corpo em que começam os campos do estúdio.
 pub func int studio_top(lay: layout.Layout) {
-    return 4
+    return 6
 }
 
 /// Linhas clicáveis da vista central (as que não são editor nem chat).
@@ -462,14 +446,12 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
                 else if util.starts_with(line.text, "  ⚙") { fg = p.muted }
                 else if util.starts_with(line.text, "  ✗") { fg = p.err }
                 else if st.thinking && line.text.contains("▒") { fg = motion.gradient((now_ms() / 30) % 100) }
-                if line.image != "" { fg = p.mocida }
-                put(term, row, x, util.pad_right(" " + line.text, w), fg, -1, line.head ? 1 : 0)
-                if line.code != "" {
-                    // O código começa depois da margem, que já saiu acima.
-                    _ = term.cursor_to(row, x + 1 + line.state_col)
-                    highlight.paint_span(term, st.ux.colored, 300 + i, line.text, line.code, line.state, line.state_col, line.text.byte_len(), -1)
+                if !line.head && line.color != 0 { block_line(term, st, row, x, w, line, 300 + i) }
+                else {
+                    if line.image != "" { fg = p.mocida }
+                    put(term, row, x, util.pad_right(" " + line.text, w), fg, -1, line.head ? 1 : 0)
                 }
-                if line.face >= 0 { face(term, st, row, x + 1, line.face, -1, st.thinking && at >= lines.len() - 3) }
+                if line.face >= 0 { face(term, st, row, x + 1, line.face, -1, st.thinking && at >= lines.len() - 4, 1, line.state) }
             } else {
                 empty_hint = lines.len() == 0 && i == 2 ? i18n.t(st.pt, "  Pick a provider and model on the left, then type below.", "  Escolha provedor e modelo à esquerda e digite abaixo.") : ""
                 put(term, row, x, util.pad_right(empty_hint, w), p.muted, -1, 2)
@@ -702,7 +684,7 @@ func void left_column(term: Terminal, st: AppState, lay: layout.Layout, side: Ve
             // Só a expressão de um bot muda com o tempo.
             if side[at].kind == "bot" {
                 busy = st.thinking && st.ux.hub.bots[side[at].index].id == st.ux.hub.bot
-                key = key + "${busy ? (now_ms() / 240) % 2 : 0}.${st.ux.hub.bots[side[at].index].sprite}"
+                key = key + "${botart.pose(now_ms(), side[at].index, busy)}.${st.ux.hub.bots[side[at].index].sprite}.${side[at].sub}"
             }
         }
     }
@@ -726,14 +708,14 @@ func void left_column(term: Terminal, st: AppState, lay: layout.Layout, side: Ve
         if kind == "space" || kind == "title" { put(term, row, 1, util.pad_right(text, lay.left), fg, -1, 1) }
         else { item(term, st, row, 1, lay.left, text, fg, selected) }
         // O botão da linha (+, × ou …) acende quando o mouse está nele.
-        if at < side.len() && hovered(st, row, lay.left - 4, 4) && !st.palette_open {
+        if at < side.len() && hovered(st, row, lay.left - 4, 4) && !st.palette_open && side[at].sub == 0 {
             glyph = kind == "addproject" || kind == "addbot" ? "+" : (kind == "bot" ? "…" : (kind == "project" || kind == "thread" ? "×" : ""))
             if glyph != "" { put(term, row, lay.left - 4, " " + glyph + " ", 16777216 + 16777215, 16777216 + 3900150, 1) }
         }
         if at < side.len() && (kind == "project" || kind == "bot") && lay.left >= 12 {
             mut bg = selected ? theme.Palette::current().select : -1
             if hovered(st, row, 1, lay.left) && !st.palette_open { bg = theme.Palette::current().hover }
-            if kind == "bot" { face(term, st, row, 2, side[at].index, bg, st.thinking && st.ux.hub.bots[side[at].index].id == st.ux.hub.bot) }
+            if kind == "bot" { face(term, st, row, 2, side[at].index, bg, st.thinking && st.ux.hub.bots[side[at].index].id == st.ux.hub.bot, 1, side[at].sub) }
         }
         if at < side.len() && side[at].kind == "project" && st.ux.hub.projects[side[at].index].active { put(term, row, 1, "▌", p.accent, -1, 0) }
         put(term, row, lay.left + 1, "│", edge, -1, 0)
@@ -882,7 +864,7 @@ pub func void draw(st: AppState, term: Terminal) {
     if (st.ux.media.path == "" && st.ux.hub.studio == "") || st.palette_open { place_cursor(term, st, lay) }
     else if st.ux.hub.ask != "" {
         // O cursor do campo do estúdio.
-        at_row = st.ux.hub.studio == "add" ? 4 : studio_top(lay) + st.ux.hub.row
+        at_row = st.ux.hub.studio == "add" ? 4 : studio_top(lay) + st.ux.hub.row - studio_first(st, lay)
         at_col = st.ux.hub.studio == "add" ? 2 : 3
         _ = term.cursor_to(layout.ROW_BODY + at_row, lay.center_x + at_col + field.cursor_x(st.ux.hub.input, lay.center - 5))
         _ = term.show_cursor()

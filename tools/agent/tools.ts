@@ -3,7 +3,8 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-export type Mode = "plan" | "ask" | "auto";
+/** "edits" writes files without asking, and still asks for the rest. */
+export type Mode = "plan" | "ask" | "edits" | "auto";
 export type ToolSpec = { name: string; description: string; parameters: Record<string, unknown>; risky?: boolean };
 export type ToolContext = { root: string; firecrawlKey: string; signal: AbortSignal };
 
@@ -22,6 +23,49 @@ export const TOOLS: ToolSpec[] = [
   { name: "web_search", description: "Search the web. Returns titles, URLs and snippets.", parameters: obj({ query: str("Search query") }, ["query"]) },
   { name: "web_fetch", description: "Download a web page as markdown.", parameters: obj({ url: str("http(s) URL") }, ["url"]) },
 ];
+
+const GROUP: Record<string, string> = {
+  read_file: "read", list_dir: "read", glob: "read", grep: "read",
+  edit_file: "write", write_file: "write", create_artifact: "write",
+  run_command: "shell", web_search: "web", web_fetch: "web",
+};
+/** The permission group of a tool; what extensions bring is "ext". */
+export const groupOf = (name: string) => GROUP[name] ?? "ext";
+
+/** The change a write would make, as a ```diff block, so it is seen before it is allowed. */
+export function diffOf(name: string, input: Record<string, any>, root: string) {
+  if (name !== "edit_file" && name !== "write_file") return "";
+  const lines = (s: unknown) => String(s ?? "").replace(/\r/g, "").replace(/\n$/, "").split("\n");
+  let before: string[] = [];
+  let after: string[] = [];
+  let at = 1;
+  try {
+    const file = inside(root, input.path);
+    const current = existsSync(file) ? readFileSync(file, "utf8").replace(/\r/g, "") : "";
+    if (name === "edit_file") {
+      const old = String(input.old_text ?? "").replace(/\r/g, "");
+      const found = current.indexOf(old);
+      if (!old || found < 0) return "";
+      at = current.slice(0, found).split("\n").length;
+      before = lines(old);
+      after = lines(input.new_text);
+    } else {
+      before = current ? lines(current) : [];
+      after = lines(input.content);
+    }
+  } catch {
+    return "";
+  }
+  // Only what differs: equal lines at both ends are left out.
+  let head = 0;
+  while (head < before.length && head < after.length && before[head] === after[head]) head++;
+  let tail = 0;
+  while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+  const gone = before.slice(head, before.length - tail);
+  const added = after.slice(head, after.length - tail);
+  const cut = (list: string[], mark: string) => [...list.slice(0, 20).map((l) => `${mark} ${l}`), ...(list.length > 20 ? [`${mark} … ${list.length - 20} more lines`] : [])];
+  return ["```diff", `@@ ${String(input.path)} line ${at + head}  +${added.length} -${gone.length}`, ...cut(gone, "-"), ...cut(added, "+"), "```"].join("\n");
+}
 
 export function toolsFor(mode: Mode) {
   return mode === "plan" ? TOOLS.filter((t) => !t.risky) : TOOLS;

@@ -15,6 +15,8 @@ pub class Project {
 pub class Thread {
     id: string
     bot: string
+    /// "", working, approval, done, error or stopped.
+    state: string
     title: string
 }
 
@@ -27,6 +29,14 @@ pub class Bot {
     provider: string
     model: string
     job: string
+    effort: string
+    /// Empty follows the mode of the chat; plan, ask, edits or auto.
+    access: string
+    /// Allowed tool groups, separated by commas.
+    tools: string
+    folder: string
+    /// How many notes the bot keeps.
+    notes: int
 }
 
 pub class Hub {
@@ -73,14 +83,14 @@ pub func void apply(mut h: Hub, projects: string, threads: string, bots: string)
     h.projects = p
     mut t: Vec<Thread> = []
     for line in util.split_lines(threads) {
-        c = cells(line, 3)
-        t.push(Thread { id: c[0], bot: c[1], title: c[2] })
+        c = cells(line, 4)
+        t.push(Thread { id: c[0], bot: c[1], state: c[2], title: c[3] })
     }
     h.threads = t
     mut b: Vec<Bot> = []
     for line in util.split_lines(bots) {
-        c = cells(line, 8)
-        b.push(Bot { id: c[0], name: c[1], sprite: util.to_int(c[2]), color: util.to_int(c[3]), hat: util.to_int(c[4]), provider: c[5], model: c[6], job: c[7] })
+        c = cells(line, 13)
+        b.push(Bot { id: c[0], name: c[1], sprite: util.to_int(c[2]), color: util.to_int(c[3]), hat: util.to_int(c[4]), provider: c[5], model: c[6], job: c[7], effort: c[8], access: c[9], tools: c[10], folder: c[11], notes: util.to_int(c[12]) })
     }
     h.bots = b
 }
@@ -99,9 +109,10 @@ pub func Vec<string> message_cells(line: string) {
 
 test "rows become projects, threads and bots" {
     mut h = blank()
-    apply(h, "a1¦demo¦C:\\demo¦3¦2¦1¦4", "t1¦rivet¦first question", "rivet¦Rivet¦0¦0¦1¦¦¦do it¦now")
+    apply(h, "a1¦demo¦C:\\demo¦3¦2¦1¦4", "t1¦rivet¦done¦first question", "rivet¦Rivet¦0¦0¦1¦¦¦do it now¦high¦edits¦read,web¦¦2")
     assert h.projects.len() == 1 && h.projects[0].icon == 3 && h.projects[0].active
-    assert h.threads[0].title == "first question"
-    assert h.bots[0].job == "do it¦now" && bot_at(h, "rivet") == 0 && bot_at(h, "x") == -1
+    assert h.threads[0].title == "first question" && h.threads[0].state == "done"
+    assert h.bots[0].effort == "high" && h.bots[0].tools == "read,web" && h.bots[0].notes == 2
+    assert h.bots[0].job == "do it now" && bot_at(h, "rivet") == 0 && bot_at(h, "x") == -1
     assert message_cells("user¦You¦¦¦a ¦ b")[4] == "a ¦ b"
 }

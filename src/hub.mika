@@ -32,7 +32,9 @@ pub func void take_thread(mut st: AppState) {
     head = st.harness.hub_thread
     if head == "" { return }
     at = util.find_sub(head, "¦")
-    st.ux.hub.thread = at < 0 ? head : head.slice(0, at)
+    id = at < 0 ? head : head.slice(0, at)
+    // A bot without a conversation here starts an empty one.
+    st.ux.hub.thread = id == "new" ? "" : id
     st.ux.hub.bot = at < 0 ? "" : head.slice(at + 2, head.byte_len())
     mut out: Vec<chat.Message> = []
     for line in util.split_lines(st.harness.hub_messages) {
@@ -44,6 +46,23 @@ pub func void take_thread(mut st: AppState) {
     st.harness.hub_thread = ""
     st.harness.hub_messages = ""
     follow_bot(st)
+}
+
+/// Troca de bot: cada um volta à própria conversa; "" é o agente comum.
+pub func bool select_bot(mut st: AppState, id: string) {
+    if st.thinking {
+        st.message = i18n.t(st.pt, "Wait for the answer or press Esc", "Espere a resposta ou aperte Esc")
+        return false
+    }
+    save(st)
+    st.ux.hub.bot = id
+    st.ux.hub.thread = ""
+    st.messages = []
+    st.chat_scroll = 0
+    follow_bot(st)
+    chat_session.control(st.harness, "new", "")
+    request(st, "botthread", id, "", "")
+    return true
 }
 
 /// O provedor e o modelo do bot escolhido, quando ele tem os seus.
@@ -105,11 +124,39 @@ pub func Vec<Entry> entries(st: AppState) {
     out.push(Entry { key: "job", label: i18n.t(pt, "Instructions ", "Instruções   ") + bot.job })
     out.push(Entry { key: "provider", label: i18n.t(pt, "Provider     ", "Provedor     ") + "‹ " + provider + " ›" })
     out.push(Entry { key: "model", label: i18n.t(pt, "Model        ", "Modelo       ") + "‹ " + model + " ›" })
+    effort = bot.effort == "" ? i18n.t(pt, "default", "padrão") : bot.effort
+    out.push(Entry { key: "effort", label: i18n.t(pt, "Reasoning    ", "Raciocínio   ") + "‹ " + effort + " ›" })
+    out.push(Entry { key: "access", label: i18n.t(pt, "Permissions  ", "Permissões   ") + "‹ " + access_name(bot.access, pt) + " ›" })
+    groups = [i18n.t(pt, "Read files   ", "Ler arquivos "), i18n.t(pt, "Write files  ", "Escrever     "), i18n.t(pt, "Run commands ", "Comandos     "), i18n.t(pt, "Web          ", "Web          "), i18n.t(pt, "Extensions   ", "Extensões    ")]
+    for i in 0..groups.len() {
+        on = (",${bot.tools},").contains(",${tool_group(i)},")
+        out.push(Entry { key: "tool:${tool_group(i)}", label: "  " + groups[i] + (on ? "[x]" : "[ ]") })
+    }
+    folder = bot.folder == "" ? i18n.t(pt, "the open project", "o projeto aberto") : bot.folder
+    out.push(Entry { key: "folder", label: i18n.t(pt, "Folder       ", "Pasta        ") + folder })
+    out.push(Entry { key: "memory", label: i18n.t(pt, "Memory       ${bot.notes} notes · Enter clears", "Memória      ${bot.notes} notas · Enter limpa") })
     out.push(Entry { key: "sprite", label: i18n.t(pt, "Shape        ‹ ", "Forma        ‹ ") + sprites[bot.sprite % pixels.BOTS] + " ›" })
     out.push(Entry { key: "color", label: i18n.t(pt, "Color        ", "Cor          ") + "‹ ■■ ${bot.color % pixels.COLORS + 1}/${pixels.COLORS} ›" })
     out.push(Entry { key: "use", label: i18n.t(pt, "▶ Chat with this bot", "▶ Conversar com este bot") })
+    out.push(Entry { key: "duplicate", label: i18n.t(pt, "⧉ Duplicate bot", "⧉ Duplicar bot") })
     out.push(Entry { key: "delete", label: i18n.t(pt, "✗ Delete bot", "✗ Apagar bot") })
     return out
+}
+
+func string tool_group(at: int) {
+    if at == 0 { return "read" }
+    if at == 1 { return "write" }
+    if at == 2 { return "shell" }
+    if at == 3 { return "web" }
+    return "ext"
+}
+
+func string access_name(access: string, pt: bool) {
+    if access == "plan" { return i18n.t(pt, "plan: read only", "plano: só leitura") }
+    if access == "ask" { return i18n.t(pt, "ask before changes", "perguntar antes de mudar") }
+    if access == "edits" { return i18n.t(pt, "accept edits, ask commands", "aceita edições, pergunta comandos") }
+    if access == "auto" { return i18n.t(pt, "full access", "acesso total") }
+    return i18n.t(pt, "same as the chat", "o mesmo da conversa")
 }
 
 func int step(value: int, dir: int, count: int) {
@@ -122,16 +169,29 @@ pub func void activate(mut st: AppState, key: string, dir: int) {
     if at < 0 { return }
     mut bot = st.ux.hub.bots[at]
     mut value = ""
-    if key == "name" || key == "job" {
+    if key == "name" || key == "job" || key == "folder" {
         st.ux.hub.ask = key
         field.clear(st.ux.hub.input)
-        field.insert(st.ux.hub.input, key == "name" ? bot.name : bot.job)
+        field.insert(st.ux.hub.input, key == "name" ? bot.name : (key == "job" ? bot.job : bot.folder))
+        return
+    }
+    if key == "duplicate" {
+        request(st, "botdup", bot.id, "", "")
+        return
+    }
+    if key == "memory" {
+        if bot.notes == 0 { return }
+        if !confirm(st, "memory:" + bot.id, i18n.t(st.pt, "Again to clear this bot's memory", "De novo para limpar a memória do bot")) { return }
+        request(st, "memclear", bot.id, "", "")
+        return
+    }
+    if util.starts_with(key, "tool:") {
+        // O harness liga ou desliga e devolve a lista.
+        request(st, "botset", bot.id, "tool", key.slice(5, key.byte_len()))
         return
     }
     if key == "use" {
-        st.ux.hub.bot = bot.id
-        follow_bot(st)
-        close_studio(st)
+        if select_bot(st, bot.id) { close_studio(st) }
         return
     }
     if key == "delete" {
@@ -157,6 +217,14 @@ pub func void activate(mut st: AppState, key: string, dir: int) {
         for m in providers.models_for(st.catalog, mine) { models.push(m) }
         bot.model = models[step(max(util.index_of(models, bot.model), 0), dir, models.len())]
         value = bot.model
+    } else if key == "effort" {
+        efforts = ["", "low", "medium", "high"]
+        bot.effort = efforts[step(max(util.index_of(efforts, bot.effort), 0), dir, efforts.len())]
+        value = bot.effort
+    } else if key == "access" {
+        modes = ["", "plan", "ask", "edits", "auto"]
+        bot.access = modes[step(max(util.index_of(modes, bot.access), 0), dir, modes.len())]
+        value = bot.access
     } else if key == "sprite" {
         bot.sprite = step(bot.sprite, dir, pixels.BOTS)
         value = "${bot.sprite}"

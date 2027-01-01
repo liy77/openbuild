@@ -43,7 +43,6 @@ import hubstate from "./hubstate.mika"
 import space from "./space.mika"
 import theme from "./theme.mika"
 import highlight from "./highlight.mika"
-import botart from "./botart.mika"
 
 const MOUSE: int = 33554432
 const SHIFT: int = 2097152
@@ -191,8 +190,23 @@ func void cycle_icons(mut st: AppState) {
     apply_settings(st)
 }
 
+/// Continua o que parou, na mesma conversa.
+func void resume(mut st: AppState) {
+    if st.thinking || st.messages.len() == 0 {
+        st.message = i18n.t(st.pt, "Nothing to resume", "Nada para continuar")
+        return
+    }
+    st.messages.push(chat.Message { role: "user", who: i18n.t(st.pt, "You", "Você"), text: i18n.t(st.pt, "Continue from where you stopped.", "Continue de onde parou."), images: "", bot: "" })
+    hub.save(st)
+    st.ux.compacting = false
+    send(st, chat.history(st.messages))
+}
+
 func void new_chat(mut st: AppState) {
-    if st.thinking { return }
+    if st.thinking {
+        st.message = i18n.t(st.pt, "Wait for the answer or press Esc", "Espere a resposta ou aperte Esc")
+        return
+    }
     st.messages = []
     st.ux.hub.thread = ""
     st.chat_scroll = 0
@@ -265,10 +279,9 @@ func void panel_action(mut st: AppState, index: int, col: int, width: int) {
     }
     if row.kind == "bot" {
         b = st.ux.hub.bots[row.index]
-        if edge || (col >= 2 && col <= 5) { hub.open_studio(st, b.id); return }
+        if (edge && row.sub == 0) || (col >= 2 && col <= 6) { hub.open_studio(st, b.id); return }
         // Clicar de novo no bot escolhido volta ao agente comum.
-        st.ux.hub.bot = st.ux.hub.bot == b.id ? "" : b.id
-        hub.follow_bot(st)
+        if !hub.select_bot(st, st.ux.hub.bot == b.id ? "" : b.id) { return }
         set_view(st, VIEW_AGENT_CHAT)
         st.focus_pane = PANE_EDITOR
         return
@@ -292,6 +305,10 @@ func void remove_project(mut st: AppState, id: string) {
 }
 
 func void remove_thread(mut st: AppState, id: string) {
+    if st.thinking && st.ux.hub.thread == id {
+        st.message = i18n.t(st.pt, "Wait for the answer or press Esc", "Espere a resposta ou aperte Esc")
+        return
+    }
     if hub.confirm(st, "thread:" + id, i18n.t(st.pt, "Again to delete this chat", "De novo para apagar a conversa")) {
         hub.request(st, "delthread", id, "", "")
         if st.ux.hub.thread == id { new_chat(st) }
@@ -389,19 +406,20 @@ func bool slash_command(mut st: AppState, text: string) {
     else if text == "/project" { hub.open_studio(st, "add") }
     else if text == "/bot" { cycle_bot(st) }
     else if text == "/newbot" { hub.request(st, "botnew", "", "", "") }
+    else if text == "/resume" { resume(st) }
+    else if text == "/stop" { if st.thinking { cancel_agent(st) } }
     else if util.starts_with(text, "/firecrawl ") {
         chat_session.request_set_key(st.harness, "firecrawl", text.slice(11, text.byte_len()).trim())
         st.message = i18n.t(st.pt, "Firecrawl key saved", "Chave do Firecrawl salva")
     }
-    else { st.message = i18n.t(st.pt, "Commands: ", "Comandos: ") + "/new /theme /project /bot /newbot /compact /usage /limit 750k /plan /ask /auto /paste /model /provider /login /key /lang" }
+    else { st.message = i18n.t(st.pt, "Commands: ", "Comandos: ") + "/new /resume /stop /theme /project /bot /newbot /compact /usage /limit 750k /plan /ask /auto /paste /model /provider /login /key /lang" }
     return true
 }
 
 /// O próximo bot; depois do último, o agente comum.
 func void cycle_bot(mut st: AppState) {
     at = hubstate.bot_at(st.ux.hub, st.ux.hub.bot) + 1
-    st.ux.hub.bot = at < st.ux.hub.bots.len() ? st.ux.hub.bots[at].id : ""
-    hub.follow_bot(st)
+    if !hub.select_bot(st, at < st.ux.hub.bots.len() ? st.ux.hub.bots[at].id : "") { return }
     st.message = "Bot: " + data.agent_name(st)
 }
 
@@ -427,7 +445,7 @@ func void send(mut st: AppState, history: string) {
     model = models.len() == 0 ? "default" : models[providers.clamp_index(st.model_sel, models.len())]
     st.thinking = true
     st.ux.think_at = now_ms()
-    chat_session.send_chat(st.harness, provider, model, st.workspace, st.ux.hub.bot, history)
+    chat_session.send_chat(st.harness, provider, model, st.workspace, st.ux.hub.bot, st.ux.hub.thread, history)
 }
 
 func void cycle_mode(mut st: AppState) {
@@ -444,7 +462,7 @@ func void cancel_agent(mut st: AppState) {
 func void submit_chat(mut st: AppState) {
     mut text = st.chat.text.trim()
     if text == "" && st.ux.media.attach.len() == 0 { return }
-    if st.thinking && !st.key_capture {
+    if st.thinking && !st.key_capture && text != "/stop" {
         st.message = i18n.t(st.pt, "Wait for the answer", "Espere a resposta")
         return
     }
@@ -633,7 +651,7 @@ func void click_center(mut st: AppState, lay: layout.Layout, i: int, col: int) {
             return
         }
         list = hub.entries(st)
-        at = i - render.studio_top(lay)
+        at = i - render.studio_top(lay) + render.studio_first(st, lay)
         if at < 0 || at >= list.len() { return }
         if st.ux.hub.ask == list[at].key { field.click(st.ux.hub.input, col - lay.center_x - 3, lay.center - 5); return }
         st.ux.hub.ask = ""
@@ -1588,9 +1606,6 @@ func main() {
             compacting: false,
             colored: highlight.fresh(),
             peek: highlight.fresh(),
-            art_keys: [],
-            art_data: [],
-            sixel: botart.supported(),
             recent: none(),
             hub: hubstate.blank(),
             boot: 0,
@@ -1649,7 +1664,6 @@ func main() {
             _ = term.begin_frame()
             render.draw(st, term)
             _ = term.end_frame()
-            render.bot_images(st, term)
             drawn_at = now_ms()
         }
         mut wait = st.thinking ? 80 : 600

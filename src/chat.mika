@@ -43,47 +43,129 @@ func Line text_line(text: string, mine: bool, image: string) {
     return Line { text: text, head: false, mine: mine, image: image, face: -1, color: 0, code: "", state: 0, state_col: 0 }
 }
 
-/// O texto de uma mensagem: o que está entre ``` é código, sem juntar nem aparar.
-func void prose(mut out: Vec<Line>, text: string, pad: string, mine: bool, width: int) {
-    mut plain = ""
-    mut lang = ""
+/// Marcas de `Line.color` numa linha de bloco: fundo de código, entra, sai, rótulo.
+pub const CODE_ROW: int = 3
+pub const ADD_ROW: int = 1
+pub const DEL_ROW: int = 2
+pub const LABEL_ROW: int = 4
+
+/// A linguagem de um bloco sem rótulo, pelo que há nele.
+pub func string detect(body: Vec<string>) {
+    mut all = "\n"
+    for row in body { all = all + row.trim() + "\n" }
+    first = all.trim()
+    if (first.starts_with("{") || first.starts_with("[")) && all.contains("\":") { return "json" }
+    if all.contains("\n#!/") || all.contains("\n$ ") || all.contains("\nnpm ") || all.contains("\ncd ") || all.contains("\ngit ") || all.contains("\necho ") || all.contains("\ncargo ") { return "sh" }
+    if all.contains("from @") || all.contains("pub func ") || all.contains("\nfunc void ") { return "mika" }
+    if all.contains("\nfn ") || all.contains("\npub fn ") || all.contains("let mut ") || all.contains("\nuse std") || all.contains("println!") { return "rs" }
+    if all.contains("\ndef ") || all.contains("\nprint(") || all.contains("elif ") || all.contains("self.") { return "py" }
+    if all.contains("\nfunc ") || all.contains("package main") { return "go" }
+    if all.contains("const ") || all.contains("=>") || all.contains("\nexport ") || all.contains("interface ") || all.contains("function ") { return "ts" }
+    if all.contains("\n</") || first.starts_with("<") { return "html" }
+    if all.contains("SELECT ") || all.contains("select * ") { return "sql" }
+    return "plain"
+}
+
+func void block_row(mut out: Vec<Line>, text: string, kind: int, code: string, state: int, at: int) {
+    mut line = text_line(text, false, "")
+    line.color = kind
+    line.code = code
+    line.state = state
+    line.state_col = at
+    out.push(line)
+}
+
+func string number(n: int) {
+    mut out = "${n}"
+    while out.byte_len() < 4 { out = " " + out }
+    return out + " "
+}
+
+/// Um bloco: rótulo, e o código com o estado que atravessa as linhas.
+func void fenced(mut out: Vec<Line>, tag: string, body: Vec<string>, width: int) {
+    if tag == "diff" {
+        changes(out, body, width)
+        return
+    }
+    mut lang = tag == "" ? detect(body) : highlight.lang_of(tag)
+    if out.len() > 0 && out[out.len() - 1].color == CODE_ROW { out.push(text_line("", false, "")) }
+    block_row(out, " " + (tag == "" ? lang : tag), LABEL_ROW, "", 0, 0)
+    s = highlight.spec(lang)
     mut state = 0
-    mut s = highlight.spec("plain")
-    for raw in text.split("\n") {
-        row = raw.replace("\r", "").replace("\t", "    ")
-        fence = row.trim().starts_with("```")
-        if lang == "" && !fence {
-            plain = plain == "" ? row : plain + "\n" + row
-            continue
-        }
-        if plain != "" { wrapped(out, plain, pad, mine, width); plain = "" }
-        if fence {
-            if lang == "" {
-                tag = row.trim()
-                lang = highlight.lang_of(tag.slice(3, tag.byte_len()).trim())
-                s = highlight.spec(lang)
-                state = 0
-            } else {
-                lang = ""
-            }
-            out.push(text_line(pad + row, mine, ""))
-            continue
-        }
+    for row in body {
         // Linhas longas continuam na de baixo, com o estado que tinham.
         mut rest = row
         loop {
-            at = util.byte_of_col(rest, width)
+            at = util.byte_of_col(rest, max(width - 2, 8))
             part = rest.slice(0, at)
-            mut line = text_line(pad + part, mine, "")
-            line.code = lang
-            line.state = state
-            line.state_col = pad.byte_len()
-            out.push(line)
+            block_row(out, " " + part, CODE_ROW, lang, state, 1)
             state = highlight.advance(part, s, state)
             rest = rest.slice(at, rest.byte_len())
             if rest == "" { break }
         }
     }
+}
+
+/// O diff que o harness manda: `@@ arquivo line N  +a -b` e linhas com + ou -.
+func void changes(mut out: Vec<Line>, body: Vec<string>, width: int) {
+    mut lang = "plain"
+    mut old = 1
+    mut new = 1
+    for row in body {
+        if row.starts_with("@@") {
+            parts = row.split(" ")
+            mut path = ""
+            for i in 1..parts.len() {
+                if parts[i] == "line" && i + 1 < parts.len() {
+                    old = util.to_int(parts[i + 1])
+                    new = old
+                    break
+                }
+                path = path == "" ? parts[i] : path + " " + parts[i]
+            }
+            lang = highlight.lang_from_path(path)
+            block_row(out, " " + row.slice(3, row.byte_len()), LABEL_ROW, "", 0, 0)
+            continue
+        }
+        add = row.starts_with("+")
+        if !add && !row.starts_with("-") {
+            block_row(out, " " + row, CODE_ROW, "", 0, 0)
+            continue
+        }
+        head = number(add ? new : old) + (add ? "+ " : "- ")
+        if add { new += 1 } else { old += 1 }
+        rest = row.byte_len() > 2 ? row.slice(2, row.byte_len()) : ""
+        part = rest.slice(0, util.byte_of_col(rest, max(width - 9, 8)))
+        block_row(out, head + part, add ? ADD_ROW : DEL_ROW, lang, 0, head.byte_len())
+    }
+}
+
+/// O texto de uma mensagem: o que está entre ``` é código, sem juntar nem aparar.
+func void prose(mut out: Vec<Line>, text: string, pad: string, mine: bool, width: int) {
+    mut plain = ""
+    mut tag = ""
+    mut inside = false
+    mut body: Vec<string> = []
+    for raw in text.split("\n") {
+        row = raw.replace("\r", "").replace("\t", "    ")
+        if row.trim().starts_with("```") {
+            if inside {
+                fenced(out, tag, body, width)
+                inside = false
+            } else {
+                if plain != "" { wrapped(out, plain, pad, mine, width); plain = "" }
+                mark = row.trim()
+                tag = mark.slice(3, mark.byte_len()).trim()
+                body = []
+                inside = true
+            }
+            continue
+        }
+        if inside { body.push(row) }
+        else { plain = plain == "" ? row : plain + "\n" + row }
+    }
+    // Enquanto a resposta chega, o bloco ainda está aberto.
+    if inside { fenced(out, tag, body, width) }
     if plain != "" { wrapped(out, plain, pad, mine, width) }
 }
 
@@ -97,7 +179,9 @@ func void block(mut out: Vec<Line>, who: string, text: string, images: string, m
     at = mine ? -1 : hubstate.bot_at(hub, bot)
     color = at >= 0 ? hub.bots[at].color : 0
     // O rosto do bot vem antes do nome.
-    out.push(Line { text: at >= 0 ? "     " + who : who, head: true, mine: mine, image: "", face: at, color: color, code: "", state: 0, state_col: 0 })
+    out.push(Line { text: at >= 0 ? "      " + who : who, head: true, mine: mine, image: "", face: at, color: color, code: "", state: 0, state_col: 0 })
+    // A segunda linha do mascote.
+    if at >= 0 { out.push(Line { text: "", head: true, mine: mine, image: "", face: at, color: color, code: "", state: 1, state_col: 0 }) }
     pad = "  "
     for path in util.split_lines(images) {
         out.push(text_line("  ▣ " + util.file_name(path) + "  (click to view)", mine, path))
@@ -112,7 +196,8 @@ func void greet(mut out: Vec<Line>, hub: hubstate.Hub, width: int) {
     if at < 0 { return }
     bot = hub.bots[at]
     out.push(text_line("", false, ""))
-    out.push(Line { text: "     " + bot.name, head: true, mine: false, image: "", face: at, color: bot.color, code: "", state: 0, state_col: 0 })
+    out.push(Line { text: "      " + bot.name, head: true, mine: false, image: "", face: at, color: bot.color, code: "", state: 0, state_col: 0 })
+    out.push(Line { text: "", head: true, mine: false, image: "", face: at, color: bot.color, code: "", state: 1, state_col: 0 })
     mut body: Vec<string> = []
     util.wrap(body, bot.job, max(width - 4, 10))
     for line in body { out.push(text_line("  " + line, false, "")) }
@@ -124,4 +209,16 @@ pub func Vec<Line> layout(messages: Vec<Message>, pending_who: string, pending: 
     if pending_who != "" { block(out, pending_who, pending, "", false, hub.bot, hub, width) }
     if out.len() == 0 { greet(out, hub, width) }
     return out
+}
+
+test "fences become labelled, highlighted rows and diffs are numbered" {
+    mut out: Vec<Line> = []
+    prose(out, "see\n```\nfn main() { let mut a = 1; }\n```\n```diff\n@@ a.ts line 7  +1 -1\n- old\n+ new\n```", "  ", false, 60)
+    assert out[1].color == LABEL_ROW && out[1].text.contains("rs")
+    assert out[2].color == CODE_ROW && out[2].code == "rs"
+    assert out[4].color == DEL_ROW && out[4].text.contains("7 - old") && out[4].code == "ts"
+    assert out[5].color == ADD_ROW && out[5].text.contains("7 + new")
+    mut py: Vec<string> = []
+    py.push("def f(x):")
+    assert detect(py) == "py"
 }

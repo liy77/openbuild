@@ -26,6 +26,16 @@ func string ends(text: string, mark: string, width: int) {
     return util.pad_right(text, max(room, 1)) + " " + mark
 }
 
+/// Em que pé está a conversa, antes do título.
+func string state_mark(state: string, pt: bool) {
+    if state == "working" { return i18n.t(pt, "◐ working · ", "◐ trabalhando · ") }
+    if state == "approval" { return i18n.t(pt, "? approve · ", "? aprovar · ") }
+    if state == "error" { return i18n.t(pt, "✗ error · ", "✗ erro · ") }
+    if state == "stopped" { return i18n.t(pt, "■ stopped · ", "■ parado · ") }
+    if state == "done" { return "✓ " }
+    return ""
+}
+
 pub func Vec<Row> rows(st: AppState) {
     mut out: Vec<Row> = []
     pt = st.pt
@@ -41,7 +51,7 @@ pub func Vec<Row> rows(st: AppState) {
         for j in 0..hub.threads.len() {
             t = hub.threads[j]
             mark = t.id == hub.thread ? "▸ " : "· "
-            out.push(plain(ends("  " + mark + t.title, "×", width), "thread", j))
+            out.push(plain(ends("  " + mark + state_mark(t.state, pt) + t.title, "×", width), "thread", j))
         }
     }
     out.push(plain("", "space", 0))
@@ -49,7 +59,11 @@ pub func Vec<Row> rows(st: AppState) {
     for i in 0..hub.bots.len() {
         b = hub.bots[i]
         mark = b.id == hub.bot ? " ●" : ""
-        out.push(Row { text: ends("    " + b.name + mark, "…", width), kind: "bot", index: i, sub: 0, art: "", color: b.color })
+        // Duas linhas (nome e o que faz) e uma de folga.
+        out.push(Row { text: ends("      " + b.name + mark, "…", width), kind: "bot", index: i, sub: 0, art: "", color: b.color })
+        about = b.model == "" ? b.job : b.model
+        out.push(Row { text: "      " + util.clip_ascii(about, max(width - 8, 0)), kind: "bot", index: i, sub: 1, art: "", color: b.color })
+        if i + 1 < hub.bots.len() { out.push(plain("", "space", 0)) }
     }
     out.push(plain("", "space", 0))
     out.push(plain(i18n.t(pt, "PROVIDER", "PROVEDOR"), "title", 0))

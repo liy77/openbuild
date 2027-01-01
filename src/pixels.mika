@@ -1,5 +1,4 @@
-// Os bots como glifos, do mesmo jeito dos ícones de arquivo: uma célula, com
-// cor própria, e um símbolo simples quando não há Nerd Font.
+// Quantas formas e cores os bots têm; o desenho está em mascot.mika.
 
 pub const BOTS: int = 8
 pub const COLORS: int = 8
@@ -7,19 +6,4 @@ pub const COLORS: int = 8
 /// A cor do bot, no formato do `Terminal.styled`.
 pub func int tint(color: int) {
     return 16777216 + [7382271, 15761230, 7326326, 15713618, 11832319, 15757716, 7394008, 13224396][color % COLORS]
-}
-
-/// O glifo do bot (2 colunas). Trabalhando, ele troca entre dois desenhos.
-pub func string glyph(sprite: int, nerd: bool, frame: int) {
-    mut k = sprite % BOTS
-    if frame % 2 == 1 { k = k == 0 ? 6 : 0 }
-    if nerd { return ["󰚩", "󰊠", "󰄛", "󰩃", "󰏒", "󰢚", "󱜙", "󰈺"][k] + " " }
-    return ["◆", "●", "▲", "■", "◉", "★", "♥", "◗"][k] + " "
-}
-
-test "every bot has a glyph" {
-    for s in 0..BOTS {
-        assert glyph(s, false, 0).ends_with(" ")
-        assert glyph(s, true, 0) != glyph(s, true, 1)
-    }
 }
