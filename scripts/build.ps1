@@ -23,8 +23,14 @@ $repo = Join-Path (Split-Path -Parent $root) "mikasa"
 if (Test-Path -LiteralPath "$repo\Cargo.toml") {
     $env:CARGO_PROFILE_COMPACT_SDK_CGU1_OPT_LEVEL = "s"
     $env:CARGO_PROFILE_COMPACT_SDK_CGU1_LTO = "fat"
-    cargo build --quiet --manifest-path "$repo\Cargo.toml" --profile compact-sdk-cgu1 --locked -p astra-vm --bin mikasa-rt --no-default-features --features lean
-    if ($LASTEXITCODE -eq 0) { $env:MIKASA_RT = "$repo\target\compact-sdk-cgu1\mikasa-rt.exe" }
+    cargo build --quiet --manifest-path "$repo\Cargo.toml" --profile compact-sdk-cgu1 --locked -p astra-vm --bin mikasa-rt --bin mikasa-unpack --no-default-features --features lean
+    if ($LASTEXITCODE -eq 0) {
+        $env:MIKASA_RT = "$repo\target\compact-sdk-cgu1\mikasa-rt.exe"
+        # O icone vai no lancador antes de empacotar: gravar depois apagaria o programa.
+        $env:MIKASA_UNPACK = "$root\dist\launcher.exe"
+        Copy-Item -Force "$repo\target\compact-sdk-cgu1\mikasa-unpack.exe" $env:MIKASA_UNPACK
+        & "$root\scripts\set-icon.ps1" -Exe $env:MIKASA_UNPACK -Ico "$root\assets\openbuild.ico"
+    }
 }
 
 $out = "$root\dist\openbuild.exe"
@@ -36,11 +42,8 @@ try {
     if (Test-Path -LiteralPath $new) { Remove-Item -Force $new }
     # Sobras de outras versoes; o que estiver em uso fica.
     Remove-Item -Force "$root\dist\mikasa-rt-*.exe" -ErrorAction SilentlyContinue
-    & $mk build -r --services -o $new src/main.mika
+    & $mk build -r --services --compress -o $new src/main.mika
     $built = $LASTEXITCODE -eq 0
-    if ($built) {
-        & "$root\scripts\set-icon.ps1" -Exe $new -Ico "$root\assets\openbuild.ico"
-    }
     if ($built) {
         # Um openbuild aberto trava o executável, mas deixa renomeá-lo.
         Remove-Item -Force "$root\dist\openbuild.old*.exe" -ErrorAction SilentlyContinue
@@ -48,6 +51,7 @@ try {
             Rename-Item -LiteralPath $out -NewName "openbuild.old-$(Get-Random).exe"
         }
         Move-Item $new $out
+        Remove-Item -Force "$root\dist\launcher.exe" -ErrorAction SilentlyContinue
         Remove-Item -Force "$root\dist\openbuild.old*.exe" -ErrorAction SilentlyContinue
     }
 } catch {
