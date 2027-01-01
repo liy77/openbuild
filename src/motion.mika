@@ -1,0 +1,101 @@
+// Movement and meters: the opening, the working indicator and the context bar.
+import { Terminal } from @terminal
+import { now_ms } from @std
+import theme from "./theme.mika"
+import util from "./util.mika"
+
+pub func int rgb(r: int, g: int, b: int) {
+    return 16777216 + r * 65536 + g * 256 + b
+}
+
+/// From the accent blue (0) to the Mocida violet (100).
+pub func int gradient(at: int) {
+    t = util.bound(at, 0, 100)
+    return rgb(115 + 65 * t / 100, 212 - 72 * t / 100, 255)
+}
+
+pub func string spinner(frame: int) {
+    frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    at = (frame % 10) * 3
+    return frames.slice(at, at + 3)
+}
+
+/// Seconds since `from`, as `8s` or `2m05s`.
+pub func string elapsed(from: int) {
+    s = max((now_ms() - from) / 1000, 0)
+    if s < 60 { return "${s}s" }
+    rest = s % 60
+    zero = rest < 10 ? "0" : ""
+    return "${s / 60}m" + zero + "${rest}s"
+}
+
+/// A short conveyor of blocks that moves while the agent works.
+pub func string conveyor(width: int) {
+    head = (now_ms() / 90) % (width + 4)
+    mut out = ""
+    for i in 0..width {
+        d = head - i
+        out = out + (d == 0 ? "█" : (d == 1 ? "▓" : (d == 2 ? "▒" : (d == 3 ? "░" : "·"))))
+    }
+    return out
+}
+
+pub func string short_count(n: int) {
+    if n >= 1000000 { return "${n / 1000000}.${n % 1000000 / 100000}M" }
+    if n >= 1000 { return "${n / 1000}k" }
+    return "${n}"
+}
+
+/// A bar of `width` cells for `used` of `total`.
+pub func string meter(used: int, total: int, width: int) {
+    filled = total <= 0 ? 0 : util.bound((used * width + total / 2) / total, used > 0 ? 1 : 0, width)
+    mut out = ""
+    for i in 0..width { out = out + (i < filled ? "▰" : "▱") }
+    return out
+}
+
+pub func int percent(used: int, total: int) {
+    return total <= 0 ? 0 : util.bound(used * 100 / total, 0, 999)
+}
+
+/// Green, then yellow from 70% and red from 90%.
+pub func int level_color(used: int, total: int) {
+    p = theme.Palette::grok()
+    pct = percent(used, total)
+    return pct >= 90 ? p.err : (pct >= 70 ? p.warn : p.ok)
+}
+
+/// The logo sweeping in; any key skips it.
+pub func void splash(term: Terminal) {
+    w = term.width()
+    h = term.height()
+    if w < 60 || h < 16 { return }
+    p = theme.Palette::grok()
+    top = "█▀█ █▀█ █▀▀ █▄ █ █▄▄ █ █ █ █   █▀▄"
+    bottom = "█▄█ █▀▀ ██▄ █ ▀█ █▄█ █▄█ █ █▄▄ █▄▀"
+    left = (w - util.width_of(top)) / 2 + 1
+    row = h / 2 - 2
+    total = util.width_of(top)
+    for step in 1..13 {
+        shown = total * step / 12
+        _ = term.begin_frame()
+        _ = term.clear()
+        for i in 0..shown {
+            color = i >= shown - 2 && step < 12 ? p.banner_fg : gradient(i * 100 / total)
+            a = util.byte_of_col(top, i)
+            b = util.byte_of_col(top, i + 1)
+            _ = term.cursor_to(row, left + i)
+            _ = term.styled(top.slice(a, b), color, -1, 1)
+            c = util.byte_of_col(bottom, i)
+            d = util.byte_of_col(bottom, i + 1)
+            _ = term.cursor_to(row + 1, left + i)
+            _ = term.styled(bottom.slice(c, d), color, -1, 1)
+        }
+        line = meter(step, 12, 12)
+        _ = term.cursor_to(row + 3, (w - 12) / 2 + 1)
+        _ = term.styled(line, gradient(step * 100 / 12), -1, 0)
+        _ = term.end_frame()
+        _ = term.flush()
+        if term.read_key(22) != -8 { return }
+    }
+}

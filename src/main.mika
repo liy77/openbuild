@@ -14,6 +14,7 @@ import {
     VIEW_AGENT_CHAT,
     VIEW_ARTIFACTS,
     VIEW_EXTENSIONS,
+    VIEW_USAGE,
     PANE_AGENTS,
     PANE_EDITOR,
     PANE_FILES,
@@ -35,6 +36,8 @@ import i18n from "./i18n.mika"
 import clipboard from "./clipboard.mika"
 import settings from "./settings.mika"
 import providers from "./providers.mika"
+import motion from "./motion.mika"
+import jsonline from "./jsonline.mika"
 
 const MOUSE: int = 33554432
 const SHIFT: int = 2097152
@@ -189,12 +192,43 @@ func bool slash_command(mut st: AppState, text: string) {
     else if text == "/plan" { st.harness.mode = "plan" }
     else if text == "/ask" { st.harness.mode = "ask" }
     else if text == "/auto" { st.harness.mode = "auto" }
+    else if text == "/usage" || text == "/limit" { set_view(st, VIEW_USAGE) }
+    else if util.starts_with(text, "/limit ") {
+        set_view(st, VIEW_USAGE)
+        chat_session.panel(st.harness, "usage", "limit:" + text.slice(7, text.byte_len()), st.workspace)
+    }
+    else if text == "/compact" { compact(st) }
     else if util.starts_with(text, "/firecrawl ") {
         chat_session.request_set_key(st.harness, "firecrawl", text.slice(11, text.byte_len()).trim())
         st.message = i18n.t(st.pt, "Firecrawl key saved", "Chave do Firecrawl salva")
     }
-    else { st.message = i18n.t(st.pt, "Commands: ", "Comandos: ") + "/new /plan /ask /auto /paste /paste /model /provider /login /key /firecrawl <key> /lang" }
+    else { st.message = i18n.t(st.pt, "Commands: ", "Comandos: ") + "/new /compact /usage /limit 750k /plan /ask /auto /paste /model /provider /login /key /lang" }
     return true
+}
+
+/// Asks the model for a summary that replaces the conversation, freeing context.
+func void compact(mut st: AppState) {
+    if st.messages.len() < 2 {
+        st.message = i18n.t(st.pt, "Nothing to compact yet", "Ainda não há o que compactar")
+        return
+    }
+    ask = i18n.t(st.pt,
+        "Summarize this conversation for yourself, to continue it: the goal, decisions, files touched, what is done and what is left. Do not use tools.",
+        "Resuma esta conversa para você mesmo continuar: o objetivo, as decisões, arquivos mexidos, o que está pronto e o que falta. Não use ferramentas.")
+    st.ux.compacting = true
+    send(st, chat.history(st.messages) + "," + jsonline.message("user", ask, ""))
+}
+
+/// Sends `history` to the model selected on the left.
+func void send(mut st: AppState, history: string) {
+    pi = providers.clamp_index(st.provider_sel, st.catalog.ids.len())
+    mut provider = "grok_build"
+    if st.catalog.ids.len() > 0 { provider = st.catalog.ids[pi] }
+    models = providers.models_for(st.catalog, pi)
+    model = models.len() == 0 ? "default" : models[providers.clamp_index(st.model_sel, models.len())]
+    st.thinking = true
+    st.ux.think_at = now_ms()
+    chat_session.send_chat(st.harness, provider, model, st.workspace, history)
 }
 
 func void cycle_mode(mut st: AppState) {
@@ -235,11 +269,9 @@ func void submit_chat(mut st: AppState) {
     st.ux.media.attach = []
     st.ux.media.thumb = []
     if text == "" { text = i18n.t(st.pt, "Look at the image.", "Veja a imagem.") }
-    models = providers.models_for(st.catalog, pi)
-    model = models.len() == 0 ? "default" : models[providers.clamp_index(st.model_sel, models.len())]
     st.messages.push(chat.Message { role: "user", who: i18n.t(st.pt, "You", "Você"), text: text, images: images })
-    st.thinking = true
-    chat_session.send_chat(st.harness, provider, model, st.workspace, chat.history(st.messages))
+    st.ux.compacting = false
+    send(st, chat.history(st.messages))
 }
 
 // ── Paleta ──
@@ -249,12 +281,12 @@ func Vec<string> commands(pt: bool) {
         return ["> Salvar arquivo", "> Buscar no projeto", "> Git e diff", "> Chat do agente", "> Automações",
             "> Conexões", "> Configurações", "> Atualizar", "> Recolher painel de agentes",
             "> Recolher painel de arquivos", "> Trocar provedor", "> Trocar modelo", "> Sair",
-            "> Language: English", "> Nova conversa", "> Modo do agente", "> Artifacts", "> Extensões"]
+            "> Language: English", "> Nova conversa", "> Modo do agente", "> Artifacts", "> Extensões", "> Uso e limites", "> Compactar conversa"]
     }
     return ["> Save file", "> Search project", "> Git and diff", "> Agent chat", "> Automations",
         "> Connections", "> Settings", "> Refresh", "> Toggle agents panel",
         "> Toggle files panel", "> Next provider", "> Next model", "> Quit",
-        "> Idioma: Português", "> New chat", "> Agent mode", "> Artifacts", "> Extensions"]
+        "> Idioma: Português", "> New chat", "> Agent mode", "> Artifacts", "> Extensions", "> Usage and limits", "> Compact conversation"]
 }
 
 func void find_again(mut st: AppState) {
@@ -321,6 +353,8 @@ func void run_palette(mut st: AppState, index: int) {
     else if at == 15 { cycle_mode(st) }
     else if at == 16 { set_view(st, VIEW_ARTIFACTS) }
     else if at == 17 { set_view(st, VIEW_EXTENSIONS) }
+    else if at == 18 { set_view(st, VIEW_USAGE) }
+    else if at == 19 { set_view(st, VIEW_AGENT_CHAT); compact(st) }
 }
 
 // ── Mouse ──
@@ -455,6 +489,10 @@ func void click(mut st: AppState, lay: layout.Layout, row: int, col: int) {
         else if row >= at_box.row + 2 && row < at_box.row + 2 + rows && col <= at_box.col + list {
             run_palette(st, util.bound(st.palette_sel - rows + 1, 0, 100000) + row - at_box.row - 2)
         }
+        return
+    }
+    if row == lay.h && col >= lay.w - util.width_of(render.meter_text(st)) {
+        set_view(st, VIEW_USAGE)
         return
     }
     if row == layout.ROW_HEADER {
@@ -1161,6 +1199,7 @@ func void handle_key(mut st: AppState, key: int) {
     }
     if key == 113 { request_quit(st) }
     else if key >= 49 && key <= 57 { set_view(st, key - 49) }
+    else if key == 48 { set_view(st, VIEW_USAGE) }
     else if key == 47 { set_view(st, VIEW_SEARCH) }
     else if key == 64 { set_view(st, VIEW_AGENT_CHAT) }
     else if key == Key::tab() {
@@ -1285,13 +1324,15 @@ func main() {
             preview_top: 0,
             preview_hit: -1,
             media: gallery.empty(),
+            think_at: 0,
+            compacting: false,
             colored: [],
             recent: none(),
         },
     }
     _ = term.alternate_screen()
     _ = term.clear()
-    _ = term.write_line("OpenBuild…")
+    motion.splash(term)
     data.load_automation_labels(st)
     data.refresh_all(st)
     lsp_session.start(st.lsp, ws)
@@ -1322,7 +1363,7 @@ func main() {
             _ = term.end_frame()
             drawn_at = now_ms()
         }
-        mut wait = st.thinking ? 120 : 600
+        mut wait = st.thinking ? 80 : 600
         if render.panel_name(st.view) != "" { wait = 150 }
         if st.ux.point_pending { wait = 350 }
         if st.lsp.waiting { wait = 40 }

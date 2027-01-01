@@ -14,6 +14,7 @@ them with one JSON object per line over stdin/stdout.
 | State | `src/state.mika`, `src/overlay.mika` |
 | LSP | `src/lsp_session.mika`, `tools/lsp-bridge.ts`, `config/lsp-servers.json` |
 | Agent and providers | `src/chat_session.mika`, `tools/agent-harness.ts`, `tools/agent/`, `config/providers.json` |
+| Usage, limits, context | `tools/agent/usage.ts`, `src/motion.mika` (meter and animations) |
 | Icon and build | `scripts/build.ps1`, `scripts/gen-app-icon.ps1`, `scripts/set-icon.ps1` |
 
 ## Build and check

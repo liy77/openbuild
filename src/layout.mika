@@ -36,8 +36,8 @@ pub func Layout of(w: int, h: int, left_collapsed: bool, right_collapsed: bool, 
 }
 
 pub func Vec<string> view_labels(pt: bool) {
-    if pt { return [" Código ", " Busca ", " Auto ", " Git ", " Links ", " Config ", " Chat ", " Artifacts ", " Extensões "] }
-    return [" Code ", " Search ", " Auto ", " Git ", " Links ", " Settings ", " Chat ", " Artifacts ", " Extensions "]
+    if pt { return [" Código ", " Busca ", " Auto ", " Git ", " Links ", " Config ", " Chat ", " Artifacts ", " Extensões ", " Uso "] }
+    return [" Code ", " Search ", " Auto ", " Git ", " Links ", " Settings ", " Chat ", " Artifacts ", " Extensions ", " Usage "]
 }
 
 /// Coluna onde começa o botão da vista `index` no cabeçalho.

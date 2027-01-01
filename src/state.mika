@@ -16,6 +16,7 @@ pub const VIEW_SETTINGS: int = 5
 pub const VIEW_AGENT_CHAT: int = 6
 pub const VIEW_ARTIFACTS: int = 7
 pub const VIEW_EXTENSIONS: int = 8
+pub const VIEW_USAGE: int = 9
 
 pub const PANE_AGENTS: int = 0
 pub const PANE_EDITOR: int = 1

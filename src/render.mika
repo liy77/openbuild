@@ -1,5 +1,6 @@
 import platform from "./platform.mika"
 import { Terminal } from @terminal
+import { now_ms } from @std
 import theme from "./theme.mika"
 import grok_theme from "./grok_theme.mika"
 import highlight from "./highlight.mika"
@@ -14,6 +15,7 @@ import i18n from "./i18n.mika"
 import ed from "./editor.mika"
 import finder from "./finder.mika"
 import data from "./data.mika"
+import motion from "./motion.mika"
 import {
     AppState,
     VIEW_WORKSPACE,
@@ -25,6 +27,7 @@ import {
     VIEW_AGENT_CHAT,
     VIEW_ARTIFACTS,
     VIEW_EXTENSIONS,
+    VIEW_USAGE,
     PANE_AGENTS,
     PANE_EDITOR,
     PANE_FILES,
@@ -191,6 +194,7 @@ pub func string panel_name(view: int) {
     if view == VIEW_ARTIFACTS { return "artifacts" }
     if view == VIEW_EXTENSIONS { return "extensions" }
     if view == VIEW_SETTINGS { return "settings" }
+    if view == VIEW_USAGE { return "usage" }
     return ""
 }
 
@@ -263,6 +267,7 @@ pub func Vec<chat.Line> transcript(st: AppState, width: int) {
         who = data.agent_name(st)
         body = st.harness.pending_text.trim()
         if body == "" { body = i18n.t(st.pt, "thinking…", "pensando…") }
+        body = body + "\n" + motion.spinner(now_ms() / 90) + " " + motion.elapsed(st.ux.think_at) + "  " + motion.conveyor(16)
     }
     return chat.layout(st.messages, who, body, width)
 }
@@ -306,6 +311,7 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
                 if line.head { fg = line.mine ? p.accent : p.mocida }
                 else if util.starts_with(line.text, "  ⚙") { fg = p.muted }
                 else if util.starts_with(line.text, "  ✗") { fg = p.err }
+                else if st.thinking && line.text.contains("▒") { fg = motion.gradient((now_ms() / 30) % 100) }
                 if line.image != "" { fg = p.mocida }
                 put(term, row, x, util.pad_right(" " + line.text, w), fg, -1, line.head ? 1 : 0)
             } else {
@@ -346,7 +352,14 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
         kind = parts[0]
         label = " " + parts[2]
         if kind == "i" || kind == "a" { item(term, st, row, x, w, label, kind == "a" ? p.mocida : p.text, at == st.ux.row_sel) }
-        else { put(term, row, x, util.pad_right(util.clip_ascii(label, w), w), kind == "h" ? p.accent : p.muted, -1, kind == "h" ? 1 : 0) }
+        else {
+            // g, w and e are limit bars: fine, close and over.
+            mut fg = kind == "h" ? p.accent : p.muted
+            if kind == "g" { fg = p.ok }
+            else if kind == "w" { fg = p.warn }
+            else if kind == "e" { fg = p.err }
+            put(term, row, x, util.pad_right(util.clip_ascii(label, w), w), fg, -1, kind == "h" ? 1 : 0)
+        }
         return
     }
     lines = home_lines
@@ -354,7 +367,8 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
     text = at < lines.len() ? lines[at] : ""
     selected = false
     if text == "" { put(term, row, x, util.pad_right("", w), p.text, -1, 0) }
-    else { item(term, st, row, x, w, text, at == 0 || util.starts_with(text, "  █") ? p.accent : p.text, selected) }
+    else if util.starts_with(text, "  █") { put(term, row, x, util.pad_right(text, w), motion.gradient(at == 1 ? 10 : 80), -1, 1) }
+    else { item(term, st, row, x, w, text, at == 0 ? p.accent : p.text, selected) }
 }
 
 
@@ -556,6 +570,32 @@ func void right_column(term: Terminal, st: AppState, lay: layout.Layout) {
     _ = term.keep()
 }
 
+/// What the right end of the status bar shows: context in use and the day's spending.
+pub func string meter_text(st: AppState) {
+    h = st.harness
+    mut out = " "
+    if h.window > 0 { out = out + "ctx " + motion.meter(h.used, h.window, 8) + " ${motion.percent(h.used, h.window)}% " + motion.short_count(h.used) + "/" + motion.short_count(h.window) + " · " }
+    out = out + i18n.t(st.pt, "today ", "hoje ") + motion.short_count(h.today)
+    if h.limit > 0 { out = out + "/" + motion.short_count(h.limit) }
+    return out + " "
+}
+
+func void usage_meter(term: Terminal, st: AppState, w: int, row: int) {
+    p = theme.Palette::grok()
+    h = st.harness
+    text = meter_text(st)
+    size = util.width_of(text)
+    if size >= w / 2 + 10 { return }
+    // The tighter of the two limits picks the color.
+    mut used = h.used
+    mut total = h.window
+    if h.limit > 0 && motion.percent(h.today, h.limit) > motion.percent(used, total) {
+        used = h.today
+        total = h.limit
+    }
+    put(term, row, w - size, text, motion.level_color(used, total), st.view == VIEW_USAGE ? SELECT_BG : p.panel, 1)
+}
+
 pub func void draw(st: AppState, term: Terminal) {
     p = theme.Palette::grok()
     w = term.width()
@@ -635,7 +675,11 @@ pub func void draw(st: AppState, term: Terminal) {
         status = " Ln ${st.editor.cursor_row + 1}, Col ${st.editor.cursor_col + 1} · " + st.editor.language + " │" + status
     }
     if st.git_branch != "" { status = " " + icons.branch(st.nerd) + st.git_branch + " · ${st.git_paths.len()} │" + status }
-    put(term, h, 1, util.pad_right(status, w - 1), p.banner_fg, p.banner_bg, 0)
+    // The meter takes the right end: the shortcuts are cut before it, not under it.
+    size = util.width_of(meter_text(st))
+    room = size < w / 2 + 10 ? w - size - 1 : w - 1
+    put(term, h, 1, util.pad_right(status, room), p.banner_fg, p.banner_bg, 0)
+    usage_meter(term, st, w, h)
     if st.ux.popup.len() > 0 && !st.palette_open && !st.lsp.completion_open && st.view == VIEW_WORKSPACE { draw_popup(term, st, lay) }
     if st.ux.ghost != "" && !st.palette_open && st.view == VIEW_WORKSPACE { draw_ghost(term, st, lay) }
     if st.lsp.completion_open && !st.palette_open && st.view == VIEW_WORKSPACE { finder.draw_completion(term, st, lay) }

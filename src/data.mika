@@ -287,7 +287,17 @@ pub func void harness_tick(mut st: AppState) {
     if !st.thinking || !st.harness.finished { return }
     mut text = st.harness.pending_text.trim()
     if text == "" { text = i18n.t(st.pt, "(empty response)", "(resposta vazia)") }
-    st.messages.push(chat.Message { role: "assistant", who: agent_name(st), text: text, images: "" })
+    if st.ux.compacting && !text.contains("⚠") {
+        // The summary takes the place of the conversation.
+        head = i18n.t(st.pt, "Summary of the conversation so far:\n", "Resumo da conversa até aqui:\n")
+        mut only: Vec<chat.Message> = []
+        only.push(chat.Message { role: "user", who: i18n.t(st.pt, "Summary", "Resumo"), text: head + text, images: "" })
+        st.messages = only
+        st.harness.used = st.harness.window > 0 ? text.byte_len() / 4 : 0
+    } else {
+        st.messages.push(chat.Message { role: "assistant", who: agent_name(st), text: text, images: "" })
+    }
+    st.ux.compacting = false
     st.harness.pending_text = ""
     st.harness.busy = false
     st.thinking = false

@@ -25,6 +25,9 @@ export type Prefs = {
   enabled: Record<string, boolean>;
   maxSteps: number;
   suggest?: boolean;
+  /** Token limits; 0 is no limit. */
+  dailyLimit: number;
+  sessionLimit: number;
   instructions: boolean;
   defaultMode: "plan" | "ask" | "auto";
   /** Automações agendadas ligadas, por id. */
@@ -32,7 +35,7 @@ export type Prefs = {
 };
 
 export function prefs(): Prefs {
-  return { enabled: {}, maxSteps: 30, instructions: true, defaultMode: "ask", scheduled: {}, ...readJson(path.join(home(), "settings.json"), {}) };
+  return { enabled: {}, dailyLimit: 0, sessionLimit: 0, maxSteps: 30, instructions: true, defaultMode: "ask", scheduled: {}, ...readJson(path.join(home(), "settings.json"), {}) };
 }
 
 export function savePrefs(p: Prefs) {

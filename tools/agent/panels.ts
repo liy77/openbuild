@@ -4,9 +4,10 @@ import { mkdirSync, readdirSync, statSync, writeFileSync, rmSync } from "node:fs
 import path from "node:path";
 import { CATALOG, addFromCatalog, scan, toggle } from "./extensions.js";
 import { ensure, home, local, prefs, readJson, savePrefs } from "./store.js";
+import { nextStep, parseLimit, short, usageRows } from "./usage.js";
 
 export type Reply = { rows: string; open?: string; prompt?: string; message?: string };
-type Row = [kind: "h" | "i" | "a" | "d", id: string, label: string];
+type Row = [kind: "h" | "i" | "a" | "d" | "g" | "w" | "e", id: string, label: string];
 type Automation = { name: string; prompt?: string; command?: string; everyMinutes?: number };
 type Ctx = { root: string; pt: boolean; hasKey: (host: string) => boolean };
 
@@ -83,6 +84,7 @@ function rowsOf(view: string, ctx: Ctx): Row[] {
   const { root, pt } = ctx;
   const t = (en: string, br: string) => (pt ? br : en);
   const rows: Row[] = [];
+  if (view === "usage") return usageRows(pt);
   if (view === "auto") {
     const list = automations(root);
     const on = prefs().scheduled;
@@ -168,6 +170,19 @@ export async function panel(view: string, action: string, ctx: Ctx, appRoot: str
       rmSync(file, { force: true });
       reply.message = pt ? "artifact apagado" : "artifact deleted";
     } else reply.message = pt ? "só artifacts podem ser apagados aqui" : "only artifacts can be deleted here";
+  } else if (verb === "limit") {
+    const [which, ...rest] = arg.trim().split(/\s+/);
+    const session = which === "session";
+    const value = parseLimit(session || which === "day" ? rest.join("") : arg);
+    if (Number.isNaN(value)) reply.message = pt ? "use /limit 750k, /limit session 200k ou /limit off" : "use /limit 750k, /limit session 200k or /limit off";
+    else {
+      const p = prefs();
+      if (session) p.sessionLimit = value;
+      else p.dailyLimit = value;
+      savePrefs(p);
+      const name = session ? (pt ? "limite da sessão" : "session limit") : pt ? "limite diário" : "daily limit";
+      reply.message = `${name}: ${value ? short(value) : pt ? "desligado" : "off"}`;
+    }
   } else if (verb === "cfg") {
     if (arg === "mcp") reply.open = ensure(path.join(home(), "mcp.json"), { mcpServers: {} });
     else if (arg === "hooks") reply.open = ensure(path.join(home(), "hooks.json"), { PreToolUse: [], PostToolUse: [] });
@@ -175,6 +190,8 @@ export async function panel(view: string, action: string, ctx: Ctx, appRoot: str
   } else if (verb === "set") {
     const p = prefs();
     if (arg === "maxSteps") p.maxSteps = p.maxSteps >= 100 ? 15 : p.maxSteps >= 60 ? 100 : p.maxSteps >= 30 ? 60 : 30;
+    if (arg === "dailyLimit") p.dailyLimit = nextStep(p.dailyLimit);
+    if (arg === "sessionLimit") p.sessionLimit = nextStep(p.sessionLimit);
     if (arg === "suggest") p.suggest = p.suggest === false;
     if (arg === "instructions") p.instructions = !p.instructions;
     if (arg === "defaultMode") p.defaultMode = p.defaultMode === "ask" ? "auto" : p.defaultMode === "auto" ? "plan" : "ask";

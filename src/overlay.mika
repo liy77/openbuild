@@ -39,5 +39,8 @@ pub class Overlay {
     preview_hit: int
     recent: Vec<string>
     media: gallery.Media
+    /// When the running answer started, and whether it is a summary that replaces the chat.
+    think_at: int
+    compacting: bool
     colored: Vec<highlight.Colored>
 }

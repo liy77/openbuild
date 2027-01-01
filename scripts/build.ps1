@@ -1,4 +1,6 @@
-﻿$ErrorActionPreference = "Stop"
+﻿# -Llvm builds with Mikasa's experimental LLVM backend instead (Windows x64, needs clang).
+param([switch]$Llvm)
+$ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $root
 
@@ -34,6 +36,25 @@ if (Test-Path -LiteralPath "$repo\Cargo.toml") {
 }
 
 $out = "$root\dist\openbuild.exe"
+
+if ($Llvm) {
+    # The compiler and its runtime library must come from the same sources.
+    $env:CARGO_PROFILE_COMPACT_SDK_CGU1_OPT_LEVEL = "z"
+    cargo build --quiet --manifest-path "$repo\Cargo.toml" --release -p mikasa-managed
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+    cargo rustc --quiet --manifest-path "$repo\Cargo.toml" --profile compact-sdk-cgu1 -p mikasa-managed --lib --no-default-features --features lean --crate-type staticlib
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+    $env:MIKASA_RT_LIB = "$repo\target\compact-sdk-cgu1\mikasa_managed.lib"
+    $new = "$root\dist\openbuild.new.exe"
+    & "$repo\target\release\mikasa-managed.exe" build-llvm src/main.mika $new
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+    & "$root\scripts\set-icon.ps1" -Exe $new -Ico "$root\assets\openbuild.ico"
+    if (Test-Path -LiteralPath $out) { Rename-Item -LiteralPath $out -NewName "openbuild.old-$(Get-Random).exe" }
+    Move-Item $new $out
+    Remove-Item -Force "$root\dist\openbuild.old*.exe" -ErrorAction SilentlyContinue
+    Write-Host "OK: $out ($([int]((Get-Item $out).Length / 1KB)) KB, LLVM)" -ForegroundColor Green
+    exit 0
+}
 $built = $false
 try {
     # --services: o PE leva o host de @fs/@terminal/proc; sem isso ele recusa ao abrir.

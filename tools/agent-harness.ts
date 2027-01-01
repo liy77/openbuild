@@ -15,6 +15,7 @@ import { stopAll, toolsOf } from "./agent/extensions.js";
 import { panel, schedule, stopSchedules } from "./agent/panels.js";
 import { prefs } from "./agent/store.js";
 import { suggest } from "./agent/suggest.js";
+import { exceeded, fit, record, sessionTotal, short, today, windowFor } from "./agent/usage.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_PATH = path.join(__dirname, "..", "config", "providers.json");
@@ -222,6 +223,12 @@ function attach(root: string, text: string) {
   return out;
 }
 
+/** What the status bar shows: context in use, its window, and what was spent. */
+function meter(used: number, window: number) {
+  const p = prefs();
+  reply(0, { event: "usage", used, window, day: today(), limit: p.dailyLimit, session: sessionTotal() });
+}
+
 let running: AbortController | null = null;
 let waiting: ((answer: string) => void) | null = null;
 let allowAll = false;
@@ -277,7 +284,16 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
     reply(id, { event: "error", message: tr(`No API key for ${provider.label}. Type /key or set the environment variable.`, `Sem chave para ${provider.label}. Digite /key ou defina a variável de ambiente.`) });
     return;
   }
+  const over = exceeded();
+  if (over) {
+    reply(id, { event: "error", message: over === "daily"
+      ? tr("Daily token limit reached. Raise it in the Usage tab or with /limit.", "Limite diário de tokens atingido. Aumente na aba Uso ou com /limit.")
+      : tr("Session token limit reached. Raise it in the Usage tab or with /limit session.", "Limite de tokens da sessão atingido. Aumente na aba Uso ou com /limit session.") });
+    return;
+  }
   const wire = provider.wire === "anthropic_messages" ? "anthropic" : "openai";
+  const window = windowFor(model);
+  const providerId = provider.id;
   const controller = new AbortController();
   running = controller;
   try {
@@ -285,7 +301,10 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
     const extra = await toolsOf(root, note);
     let system = systemFor(root, mode);
     if (extra.skillList) system += `\n\nSkills you can load with load_skill:\n${extra.skillList}`;
+    const { kept, dropped } = fit(history, window * 0.6);
+    if (dropped) note(tr(`context: ${dropped} old messages left out (/compact summarizes)`, `contexto: ${dropped} mensagens antigas deixadas de fora (/compact resume)`));
     await runTurn({
+      window,
       wire,
       url: wire === "anthropic" ? `${(provider.baseUrl || "https://api.anthropic.com/v1").replace(/\/$/, "")}/messages` : `${provider.baseUrl!.replace(/\/$/, "")}/chat/completions`,
       apiKey,
@@ -294,10 +313,15 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
       system,
       extra,
       maxSteps: prefs().maxSteps,
-      history: withImages(history, wire),
+      history: withImages(kept, wire),
       mode,
       ctx: { root, signal: controller.signal, firecrawlKey: process.env.FIRECRAWL_API_KEY || loadCreds(cfg).firecrawl || "" },
       events: {
+        usage: (input, output) => {
+          record(providerId, input, output);
+          meter(input + output, window);
+          if (exceeded()) controller.abort(new Error("limit"));
+        },
         token: (text) => reply(id, { event: "token", text }),
         tool: (line) => reply(id, { event: "token", text: `\n${line}\n` }),
         permit: (detail) => {
@@ -314,7 +338,8 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
     });
     reply(id, { event: "done" });
   } catch (e) {
-    if (controller.signal.aborted) reply(id, { event: "done" });
+    if (controller.signal.reason?.message === "limit") reply(id, { event: "error", message: tr(`Token limit reached (${short(today())} today). See the Usage tab.`, `Limite de tokens atingido (${short(today())} hoje). Veja a aba Uso.`) });
+    else if (controller.signal.aborted) reply(id, { event: "done" });
     else reply(id, { event: "error", message: String((e as Error).message || e) });
   } finally {
     running = null;
@@ -381,10 +406,12 @@ async function onLine(line: string) {
     if (view === "startup") {
       schedule(root);
       reply(Number(msg.id), { event: "mode", text: prefs().defaultMode });
+      meter(0, 0);
       return;
     }
     const out = await panel(view, String(msg.action || ""), ctx, path.join(path.dirname(fileURLToPath(import.meta.url)), ".."));
     reply(Number(msg.id), { event: "panel", view, ...out });
+    if (view === "usage") meter(-1, -1);
     return;
   }
   const id = Number(msg.id ?? 0);

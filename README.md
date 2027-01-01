@@ -10,19 +10,13 @@ Mouse and keyboard editing · language servers · AI suggestions · a tool-using
 
 </div>
 
-```text
- OPENBUILD · my-project            Code  Search  Auto  Git  Links  Settings  Chat  Artifacts  Extensions
-  main.mika ●
- AGENTS  «          │ src › main.mika                                     │ FILES  »
- + New chat         │  1  import util from "./util.mika"                  │ ▸ assets
-                    │  2                                                  │ ▾ src
- PROVIDER           │  3  func main() {                                   │     main.mika
- ● Grok Build       │  4      x = util.                                   │     util.mika
- ○ Anthropic        │             ╭─ 1/2 ──────────────────────╮          │
- ○ OpenAI           │             │ ƒ bound            func    │          │
-                    │             │ ƒ shout            func    │          │
- MODEL              │             ╰────────────────────────────╯          │
-```
+![The editor in Windows Terminal](assets/screens/editor.png)
+
+| The agent working | Usage and limits |
+|---|---|
+| ![Chat with the agent](assets/screens/working.png) | ![Usage tab](assets/screens/usage.png) |
+
+<sub>Screenshots from Windows Terminal, with a local stand-in model and sample usage numbers.</sub>
 
 ## Features
 
@@ -42,6 +36,12 @@ Mouse and keyboard editing · language servers · AI suggestions · a tool-using
 - Web search and fetch through Firecrawl or SearXNG
 - Paste images into the chat and see them in the terminal
 - Skills, MCP servers, hooks, plugins, automations and an artifact viewer
+- Reads run in parallel, and rate limits and server errors are retried
+
+**Usage and context**
+- A meter in the status bar: context in use out of the model's window, and today's tokens
+- A **Usage** tab with daily and session limits, the last seven days and today by provider
+- `/compact` replaces the conversation with a summary; long sessions drop old tool output by themselves
 
 ## Requirements
 
@@ -70,6 +70,7 @@ Then, in the OpenBuild folder:
 
 Open a new terminal and run `openbuild` in any project, or `openbuild C:\path\to\project`.
 To only build the executable, run `.\scripts\build.ps1`; it writes `dist\openbuild.exe`.
+`.\scripts\build.ps1 -Llvm` builds it with Mikasa's experimental LLVM backend instead (needs `clang`).
 
 ### Icons
 
@@ -118,6 +119,7 @@ Keys typed with `/key` are saved as plain JSON in `%USERPROFILE%\.openbuild\cred
 | `Ctrl+W`, `Ctrl+PageUp/PageDown` | Close / switch tab |
 | `Ctrl+B`, `Ctrl+J`, `Ctrl+L` | Files panel, agents panel, chat |
 | `Alt+Left/Right` | Resize panels (outside the editor), or drag the borders |
+| `0` (outside the editor and the chat) | Usage and limits |
 | `Ctrl+Q` | Quit |
 
 In the finder, `Tab` or a prefix changes the source: `#` text, `@` symbols, `=` tabs, `!` problems, `>` commands, `:` line, `/` find in file.
@@ -146,6 +148,12 @@ Click an artifact to preview it: `O` opens it in its app, `C` copies the path, `
 Hooks, MCP servers and plugins that come from a project stay off until you turn them on.
 
 For web search, use `/firecrawl <key>`, `FIRECRAWL_URL` for a self-hosted Firecrawl, or `SEARXNG_URL`.
+
+## Usage and limits
+
+Open **Usage** (the tab, key `0`, `/usage` or a click on the meter). Click a limit to step through values, or type `/limit 750k`, `/limit session 200k` or `/limit off`. When a limit is reached the agent stops and says so.
+
+Counts come from what each API reports and are kept in `%USERPROFILE%\.openbuild\usage.json`. They cover the chat agent, not inline suggestions or the Grok agent-host providers, and they are tokens, not money. Context windows are a table by model name.
 
 ## Project layout
 

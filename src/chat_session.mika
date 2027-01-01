@@ -27,6 +27,12 @@ pub class HarnessSession {
     panel_prompt: string
     panel_note: string
     account: string
+    /// Context in use and its window, tokens spent today and in this session, daily limit.
+    used: int
+    window: int
+    today: int
+    limit: int
+    session: int
     ghost_id: int
     ghost_text: string
     ghost_note: string
@@ -53,6 +59,11 @@ pub func HarnessSession offline() {
         panel_prompt: "",
         panel_note: "",
         account: "",
+        used: 0,
+        window: 0,
+        today: 0,
+        limit: 0,
+        session: 0,
         ghost_id: 0,
         ghost_text: "",
         ghost_note: "",
@@ -118,6 +129,18 @@ func void handle_line(mut s: HarnessSession, line: string) {
         s.ghost_note = parse_json_string(line, "note")
         s.ghost_ready = true
         s.ghost_waiting = false
+        return
+    }
+    if line.contains("\"event\":\"usage\"") {
+        used = parse_json_int(line, "used")
+        // -1: only the totals changed.
+        if used >= 0 {
+            s.used = used
+            s.window = parse_json_int(line, "window")
+        }
+        s.today = max(parse_json_int(line, "day"), 0)
+        s.limit = max(parse_json_int(line, "limit"), 0)
+        s.session = max(parse_json_int(line, "session"), 0)
         return
     }
     if line.contains("\"event\":\"account\"") {
@@ -207,6 +230,16 @@ pub func void send_chat(mut s: HarnessSession, provider: string, model: string, 
     id = s.next_id
     s.next_id += 1
     _ = proc_write_line(s.handle, jsonline.harness_chat(id, provider, model, workspace, s.lang, s.mode, messages))
+}
+
+/// The number after `"field":`, or -1.
+func int parse_json_int(line: string, field: string) {
+    needle = "\"" + field + "\":"
+    i = util.find_sub(line, needle)
+    if i < 0 { return -1 }
+    from = i + needle.byte_len()
+    if from >= line.byte_len() || line.byte_at(from) == 45 { return -1 }
+    return util.to_int(line.slice(from, line.byte_len()))
 }
 
 func string parse_json_string(line: string, field: string) {

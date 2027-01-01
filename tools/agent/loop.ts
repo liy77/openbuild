@@ -1,12 +1,16 @@
 /** Laço do agente: modelo → ferramentas → modelo, nos dois formatos de API. */
+import { setTimeout as sleep } from "node:timers/promises";
 import { toolsFor, execute, describe, TOOLS, type Mode, type ToolContext, type ToolSpec } from "./tools.js";
 import { runHooks, type Hook } from "./extensions.js";
+import { estimate } from "./usage.js";
 
 export type Events = {
   token(text: string): void;
   tool(line: string): void;
   /** Devolve false se o usuário negar. */
   permit(line: string): Promise<boolean>;
+  /** Tokens of one request: what went in (the context now) and what came out. */
+  usage(input: number, output: number): void;
 };
 export type Turn = {
   wire: "openai" | "anthropic";
@@ -20,6 +24,8 @@ export type Turn = {
   ctx: ToolContext;
   events: Events;
   maxSteps: number;
+  /** Context window of the model, in tokens. */
+  window: number;
   extra: { specs: ToolSpec[]; calls: Map<string, (input: any) => Promise<string>>; hooks: Hook[] };
 };
 
@@ -47,15 +53,49 @@ async function* sse(res: Response) {
   }
 }
 
+/** Rate limits and server errors are tried again, waiting what the API asks for. */
 async function post(turn: Turn, headers: Record<string, string>, body: unknown) {
-  const res = await fetch(turn.url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...headers, ...turn.headers },
-    body: JSON.stringify(body),
-    signal: turn.ctx.signal,
-  });
-  if (!res.ok) throw new Error(`${res.status} ${(await res.text()).replace(/\s+/g, " ").slice(0, 300)}`);
-  return res;
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(turn.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers, ...turn.headers },
+      body: JSON.stringify(body),
+      signal: turn.ctx.signal,
+    });
+    if (res.ok) return res;
+    const text = (await res.text()).replace(/\s+/g, " ").slice(0, 300);
+    if (attempt >= 3 || (res.status !== 429 && res.status < 500)) throw new Error(`${res.status} ${text}`);
+    const wait = Math.min(Number(res.headers.get("retry-after")) || 2 ** attempt, 30);
+    turn.events.tool(`… ${res.status}: trying again in ${wait}s`);
+    await sleep(wait * 1000, undefined, { signal: turn.ctx.signal });
+  }
+}
+
+/** Near the window, old tool results are replaced by a note; the last three stay. */
+function prune(messages: any[], window: number) {
+  if (estimate(messages) < window * 0.7) return;
+  const results: any[] = [];
+  for (const m of messages) {
+    if (m.role === "tool") results.push(m);
+    else if (Array.isArray(m.content)) results.push(...m.content.filter((b: any) => b.type === "tool_result"));
+  }
+  for (const r of results.slice(0, -3)) {
+    if (String(r.content).length > 200) r.content = "[older tool output removed to save context]";
+  }
+}
+
+/** Calls that only read run together; the others keep their order. */
+const READS = new Set(["read_file", "list_dir", "glob", "grep", "web_search", "web_fetch"]);
+async function useAll<T>(calls: T[], name: (c: T) => string, run: (c: T) => Promise<unknown>) {
+  const out: any[] = [];
+  let i = 0;
+  while (i < calls.length) {
+    let j = i + 1;
+    if (READS.has(name(calls[i]))) while (j < calls.length && READS.has(name(calls[j]))) j++;
+    out.push(...(await Promise.all(calls.slice(i, j).map(run))));
+    i = j;
+  }
+  return out;
 }
 
 async function useTool(turn: Turn, name: string, input: Record<string, any>): Promise<{ out: string; failed: boolean }> {
@@ -85,10 +125,13 @@ async function openai(turn: Turn) {
   const messages: any[] = [{ role: "system", content: turn.system }, ...turn.history];
   const tools = offered(turn).map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
   for (let step = 0; step < turn.maxSteps; step++) {
-    const res = await post(turn, { Authorization: `Bearer ${turn.apiKey}` }, { model: turn.model, messages, tools, stream: true });
+    prune(messages, turn.window);
+    const res = await post(turn, { Authorization: `Bearer ${turn.apiKey}` }, { model: turn.model, messages, tools, stream: true, stream_options: { include_usage: true } });
+    let reported: any = null;
     let content = "";
     const calls: { id: string; type: "function"; function: { name: string; arguments: string } }[] = [];
     for await (const j of sse(res)) {
+      if (j.usage) reported = j.usage;
       const delta = j.choices?.[0]?.delta;
       if (delta?.content) { content += delta.content; turn.events.token(delta.content); }
       for (const c of delta?.tool_calls || []) {
@@ -99,15 +142,17 @@ async function openai(turn: Turn) {
       }
     }
     const made = calls.filter(Boolean);
+    // Some servers send no usage: then it is estimated.
+    turn.events.usage(reported?.prompt_tokens ?? estimate(messages) + estimate(tools), reported?.completion_tokens ?? estimate(content) + estimate(made));
     if (!made.length) return;
     messages.push({ role: "assistant", content: content || null, tool_calls: made });
-    for (const call of made) {
+    messages.push(...(await useAll(made, (c) => c.function.name, async (call) => {
       let input: Record<string, any>;
       try { input = JSON.parse(call.function.arguments || "{}"); }
-      catch { messages.push({ role: "tool", tool_call_id: call.id, content: "error: arguments are not valid JSON" }); continue; }
+      catch { return { role: "tool", tool_call_id: call.id, content: "error: arguments are not valid JSON" }; }
       const r = await useTool(turn, call.function.name, input);
-      messages.push({ role: "tool", tool_call_id: call.id, content: r.out });
-    }
+      return { role: "tool", tool_call_id: call.id, content: r.out };
+    })));
     turn.events.token("\n");
   }
   turn.events.tool("✗ step limit reached");
@@ -121,13 +166,20 @@ async function anthropic(turn: Turn) {
   const headers: Record<string, string> = { "x-api-key": turn.apiKey, "anthropic-version": "2023-06-01" };
   if (fallback) headers["anthropic-beta"] = "server-side-fallback-2026-07-01";
   for (let step = 0; step < turn.maxSteps; step++) {
+    prune(messages, turn.window);
     const res = await post(turn, headers, {
       model: turn.model, max_tokens: 32000, system: turn.system, messages, tools, stream: true,
       cache_control: { type: "ephemeral" }, ...(fallback ? { fallbacks: "default" } : {}),
     });
     let blocks: any[] = [];
     let stop = "";
+    let input = 0, output = 0;
     for await (const e of sse(res)) {
+      if (e.type === "message_start") {
+        const u = e.message?.usage || {};
+        input = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+      }
+      if (e.type === "message_delta") output = e.usage?.output_tokens || output;
       if (e.type === "content_block_start") blocks[e.index] = { ...e.content_block, json: "" };
       else if (e.type === "content_block_delta") {
         const b = blocks[e.index];
@@ -138,6 +190,7 @@ async function anthropic(turn: Turn) {
       } else if (e.type === "message_delta") stop = e.delta.stop_reason || stop;
       else if (e.type === "error") throw new Error(e.error?.message || "stream error");
     }
+    turn.events.usage(input || estimate(messages) + estimate(tools), output || estimate(blocks));
     if (stop === "refusal") throw new Error("the model declined this request");
     if (stop === "max_tokens") turn.events.tool("✗ the answer was cut off (max_tokens)");
     blocks = blocks.filter(Boolean);
@@ -153,11 +206,10 @@ async function anthropic(turn: Turn) {
     });
     if (stop !== "tool_use") return;
     messages.push({ role: "assistant", content });
-    const results = [];
-    for (const call of content.filter((b) => b.type === "tool_use")) {
+    const results = await useAll(content.filter((b) => b.type === "tool_use"), (c) => c.name, async (call) => {
       const r = bad.has(call.id) ? { out: "error: input is not valid JSON", failed: true } : await useTool(turn, call.name, call.input);
-      results.push({ type: "tool_result", tool_use_id: call.id, content: r.out, is_error: r.failed });
-    }
+      return { type: "tool_result", tool_use_id: call.id, content: r.out, is_error: r.failed };
+    });
     messages.push({ role: "user", content: results });
     turn.events.token("\n");
   }
