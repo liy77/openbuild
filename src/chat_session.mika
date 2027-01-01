@@ -1,12 +1,12 @@
 // Sessão agent-harness.ts via tsx (OAuth Grok, API keys, OpenCode).
-import { env, proc_spawn, proc_write_line, proc_try_stdout, proc_alive, proc_kill } from @std
+import platform from "./platform.mika"
+import { env, proc_write_line, proc_try_stdout, proc_alive, proc_kill } from @std
 import jsonline from "./jsonline.mika"
 import util from "./util.mika"
 
 func string tsx_runner() {
     root = util.openbuild_root()
-    if root != "" { return root + "\\node_modules\\.bin\\tsx.cmd" }
-    return "tsx"
+    return platform.tsx(root)
 }
 
 pub class HarnessSession {
@@ -63,8 +63,8 @@ pub func HarnessSession offline() {
 
 pub func string script_path() {
     root = util.openbuild_root()
-    if root != "" { return root + "\\tools\\agent-harness.ts" }
-    return "tools\\agent-harness.ts"
+    if root != "" { return root + platform.sep() + "tools" + platform.sep() + "agent-harness.ts" }
+    return "tools" + platform.sep() + "agent-harness.ts"
 }
 
 pub func bool start(mut s: HarnessSession, workspace: string) {
@@ -74,7 +74,7 @@ pub func bool start(mut s: HarnessSession, workspace: string) {
     }
     mut argv: Vec<string> = []
     argv.push(script_path())
-    mut h = proc_spawn(tsx_runner(), argv, workspace)
+    mut h = platform.spawn(tsx_runner(), argv, workspace)
     if h < 0 {
         s.status = "harness: node failed"
         return false

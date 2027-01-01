@@ -1,4 +1,5 @@
 // OpenBuild IDE — TUI Mikasa com mouse, árvore de arquivos, abas e paleta.
+import platform from "./platform.mika"
 import { Terminal, Key } from @terminal
 import { env, args, now_ms } from @std
 import { is_dir, is_file } from @fs
@@ -298,7 +299,7 @@ func void run_palette(mut st: AppState, index: int) {
     choice = st.palette_items[index]
     st.palette_open = false
     if !util.starts_with(typed, ">") {
-        _ = data.open_path(st, st.workspace + "\\" + choice)
+        _ = data.open_path(st, st.workspace + platform.sep() + choice)
         return
     }
     at = util.index_of(commands(st.pt), choice)
@@ -762,7 +763,7 @@ func string take_image_paths(mut st: AppState, text: string) {
         mut path = w.replace("\"", "")
         if util.starts_with(path, "@") { path = path.slice(1, path.byte_len()) }
         if gallery.is_image(path) {
-            full = is_file(path) ? path : st.workspace + "\\" + path
+            full = is_file(path) ? path : st.workspace + platform.sep() + path
             if is_file(full) && gallery.add_file(st.ux.media, full) == "" { continue }
         }
         kept = kept == "" ? w : kept + " " + w
@@ -816,7 +817,7 @@ func bool viewer_key(mut st: AppState, key: int) {
 }
 
 func string relative(st: AppState, path: string) {
-    root = st.workspace + "\\"
+    root = st.workspace + platform.sep()
     return util.starts_with(path, root) ? path.slice(root.byte_len(), path.byte_len()) : path
 }
 
@@ -1181,12 +1182,12 @@ func main() {
         return
     }
     given = args()
-    mut ws = env("CD")
+    mut ws = platform.cwd()
     if given.len() > 0 && is_dir(given[0]) { ws = given[0] }
     if ws == "" || !is_dir(ws) {
         home = env("USERPROFILE")
         if home == "" { home = env("HOME") }
-        candidate = home + "\\Projects"
+        candidate = home + platform.sep() + "Projects"
         ws = is_dir(candidate) ? candidate : home
     }
     prefs = settings.load()
@@ -1284,6 +1285,7 @@ func main() {
             preview_top: 0,
             preview_hit: -1,
             media: gallery.empty(),
+            colored: [],
             recent: none(),
         },
     }

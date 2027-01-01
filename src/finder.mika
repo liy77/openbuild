@@ -4,6 +4,7 @@
 // O prefixo escolhe a fonte: nada = arquivos, `>` comandos, `#` texto no
 // projeto, `@` símbolos do arquivo, `!` diagnósticos, `=` abas abertas,
 // `:` linha, `/` busca no arquivo.
+import platform from "./platform.mika"
 import { Terminal } from @terminal
 import { read, is_file } from @fs
 import theme from "./theme.mika"
@@ -32,14 +33,17 @@ pub class Target {
 pub func void open(mut st: AppState, commands: Vec<string>, prefix: string) {
     mut all: Vec<string> = []
     for c in commands { all.push(c) }
-    listed = shell.capture("rg", ["--files", "--hidden", "-g", "!.git", "-g", "!node_modules", "-g", "!target", "-g", "!dist", st.workspace], 4000)
-    head = st.workspace + "\\"
-    for line in util.lines_of(listed) {
+    mut search = platform.skipping("fd")
+    search.push("")
+    search.push(st.workspace)
+    found = shell.capture(platform.mikasa(), search, 4000)
+    head = st.workspace + platform.sep()
+    for line in util.lines_of(found) {
         if line == "" { continue }
         all.push(util.starts_with(line, head) ? line.slice(head.byte_len(), line.byte_len()) : line)
         if all.len() >= 3000 { break }
     }
-    if listed == "" { data.collect_files(all, st.workspace, "", 0) }
+    if found == "" { data.collect_files(all, st.workspace, "", 0) }
     st.palette_all = all
     field.clear(st.palette)
     field.insert(st.palette, prefix)
@@ -93,7 +97,7 @@ func int score(text: string, query: string) {
 }
 
 func Vec<string> fuzzy(entries: Vec<string>, query: string, commands: bool) {
-    wanted = query.to_lowercase().replace("/", "\\").replace(" ", "")
+    wanted = query.to_lowercase().replace("/", platform.sep()).replace(" ", "")
     mut names: Vec<string> = []
     mut points: Vec<int> = []
     for entry in entries {
@@ -176,11 +180,19 @@ pub func void filter(mut st: AppState) {
 pub func void grep(mut st: AppState) {
     st.ux.grep_pending = false
     query = st.palette.text.slice(1, st.palette.text.byte_len()).trim()
-    raw = shell.capture("rg", ["--line-number", "--no-heading", "--max-count", "20", "--smart-case", "--fixed-strings", "--max-columns", "200", "-g", "!node_modules", "-g", "!target", "-g", "!dist", "--", query, st.workspace], 8000)
+    mut search = platform.skipping("grep")
+    search.push("-n")
+    search.push("-H")
+    // Maiúscula na busca a torna sensível a maiúsculas.
+    if query == query.to_lowercase() { search.push("-i") }
+    search.push("--")
+    search.push(query)
+    search.push(st.workspace)
+    raw = shell.capture(platform.mikasa(), search, 8000)
     mut out: Vec<string> = []
     for line in util.lines_of(raw) {
         if line == "" { continue }
-        out.push(relative(st, line))
+        out.push(util.clip_ascii(relative(st, line), 200))
         if out.len() >= 200 { break }
     }
     if out.len() == 0 { out.push(i18n.t(st.pt, "no matches", "nada encontrado")) }
@@ -189,13 +201,13 @@ pub func void grep(mut st: AppState) {
 }
 
 func string relative(st: AppState, path: string) {
-    head = st.workspace + "\\"
+    head = st.workspace + platform.sep()
     return util.starts_with(path, head) ? path.slice(head.byte_len(), path.byte_len()) : path
 }
 
 func string absolute(st: AppState, path: string) {
     if path.byte_len() > 2 && path.byte_at(1) == 58 { return path }
-    return st.workspace + "\\" + path
+    return st.workspace + platform.sep() + path
 }
 
 /// Arquivo e linha (a partir de 0; -1 = sem linha) do item `index`.
@@ -297,7 +309,7 @@ pub func void draw(term: Terminal, mut st: AppState, lay: layout.Layout) {
         put(term, row, x + 2 + list, number, p.muted, bg, 0)
         line = st.ux.preview[n].replace("\t", "    ").replace("\r", "")
         shown = line.slice(0, util.byte_of_col(line, width - 6))
-        highlight.paint_line(term, shown, highlight.lang_from_path(st.ux.preview_path), bg)
+        highlight.paint_line(term, st.ux.colored, row, shown, highlight.lang_from_path(st.ux.preview_path), bg)
         used = util.width_of(shown) + 5
         if used < width { _ = term.styled(util.pad_right("", width - used), p.text, bg, 0) }
     }
@@ -408,9 +420,8 @@ pub func string diag_at(st: AppState, row: int) {
 
 /// Cor pela gravidade, ou -1 quando a linha está limpa.
 pub func int diag_color(st: AppState, row: int) {
-    i = diag_index(st, row)
-    if i < 0 { return -1 }
-    parts = st.lsp.diags[i].split("¦")
-    level = parts.len() >= 4 ? util.to_int(parts[2]) : 3
+    if row >= st.lsp.marks.len() { return -1 }
+    level = st.lsp.marks[row]
+    if level == 0 { return -1 }
     return level <= 1 ? RED : (level == 2 ? YELLOW : BLUE)
 }

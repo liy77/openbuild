@@ -1,3 +1,4 @@
+import platform from "./platform.mika"
 import { env } from @std
 import { list, is_dir, read } from @fs
 import icons from "./icons.mika"
@@ -25,14 +26,14 @@ func void walk(mut st: AppState, dir: string, depth: int) {
     mut plain: Vec<string> = []
     for name in list(dir) {
         if name == "" || skip_dir(name) { continue }
-        if is_dir(dir + "\\" + name) { dirs.push(name) }
+        if is_dir(dir + platform.sep() + name) { dirs.push(name) }
         else { plain.push(name) }
     }
     mut indent = ""
     for _i in 0..depth { indent = indent + "  " }
     for name in dirs {
         if st.files.len() >= 600 { return }
-        path = dir + "\\" + name
+        path = dir + platform.sep() + name
         open = util.index_of(st.expanded, path) >= 0
         st.files.push(name)
         st.file_indent.push(indent)
@@ -44,7 +45,7 @@ func void walk(mut st: AppState, dir: string, depth: int) {
         if st.files.len() >= 600 { return }
         st.files.push(name)
         st.file_indent.push(indent)
-        st.file_paths.push(dir + "\\" + name)
+        st.file_paths.push(dir + platform.sep() + name)
         st.file_dirs.push("")
     }
 }
@@ -87,11 +88,11 @@ pub func void toggle_dir(mut st: AppState, path: string) {
 
 /// Todos os arquivos do workspace, relativos, para a paleta.
 pub func void collect_files(mut out: Vec<string>, root: string, prefix: string, depth: int) {
-    for name in list(root + "\\" + prefix) {
+    for name in list(root + platform.sep() + prefix) {
         if name == "" || skip_dir(name) { continue }
         if out.len() >= 700 { return }
-        rel = prefix == "" ? name : prefix + "\\" + name
-        if is_dir(root + "\\" + rel) {
+        rel = prefix == "" ? name : prefix + platform.sep() + name
+        if is_dir(root + platform.sep() + rel) {
             if depth < 5 && !util.starts_with(name, ".") { collect_files(out, root, rel, depth + 1) }
         } else {
             out.push(rel)
@@ -119,7 +120,7 @@ pub func void refresh_git(mut st: AppState) {
         if arrow >= 0 { rel = rel.slice(arrow + 4, rel.byte_len()) }
         if util.starts_with(rel, prefix) { rel = rel.slice(prefix.byte_len(), rel.byte_len()) }
         code = line.slice(0, 2).trim()
-        st.git_paths.push(cwd + "\\" + rel.replace("/", "\\"))
+        st.git_paths.push(cwd + platform.sep() + rel.replace("/", platform.sep()))
         st.git_codes.push(code == "??" ? "U" : code.slice(0, 1))
         list_.push(line.slice(0, 3) + rel)
     }
@@ -138,7 +139,7 @@ pub func void refresh_search(mut st: AppState) {
     if raw == "" {
         raw = shell.capture("git", ["-C", st.workspace, "grep", "-n", "-I", "-i", "--", q], 8000)
     }
-    prefix = st.workspace + "\\"
+    prefix = st.workspace + platform.sep()
     for line in util.lines_of(raw) {
         if line == "" { continue }
         if util.starts_with(line, prefix) { hits.push(line.slice(prefix.byte_len(), line.byte_len())) }
@@ -222,6 +223,11 @@ pub func string run_automation(index: int, pt: bool) {
         out = shell.capture("mikasa", ["check", "."], 20000)
         return util.clip_ascii(shell.first_line(out), 60)
     }
+    if !platform.windows() {
+        found = shell.capture("pgrep", ["-f", "grok-agents"], 4000)
+        if found == "" { return i18n.t(pt, "grok-agents is not running", "grok-agents não está em execução") }
+        return "grok-agents PID " + shell.trim(shell.first_line(found))
+    }
     ping = shell.capture("powershell", ["-NoProfile", "-Command", "Get-Process grok-agents -EA 0 | Select-Object -First 1 -ExpandProperty Id"], 4000)
     if ping == "" { return i18n.t(pt, "grok-agents is not running", "grok-agents não está em execução") }
     return "grok-agents PID " + shell.trim(ping)
@@ -243,6 +249,7 @@ pub func bool open_path(mut st: AppState, path: string) {
     st.confirm = ""
     _ = editor_mod.load(st.editor, path, st.lsp)
     st.lsp.diags = []
+    st.lsp.marks = []
     lsp_session.close_completion(st.lsp)
     lsp_session.send_open(st.lsp, path)
     if util.index_of(st.tabs, path) < 0 { st.tabs.push(path) }
@@ -321,7 +328,7 @@ pub func bool open_search_hit(mut st: AppState) {
     colon = util.find_sub_from(hit, ":", 2)
     if colon <= 0 { return false }
     mut path = hit.slice(0, colon)
-    if !(path.byte_len() > 2 && path.byte_at(1) == 58) { path = st.workspace + "\\" + path }
+    if !(path.byte_len() > 2 && path.byte_at(1) == 58) && !path.starts_with("/") { path = st.workspace + platform.sep() + path }
     if !open_path(st, path) { return false }
     row = util.to_int(hit.slice(colon + 1, hit.byte_len()))
     editor_mod.jump_to(st.editor, row - 1, 0)

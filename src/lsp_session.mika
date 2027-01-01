@@ -1,5 +1,6 @@
 // Sessão contínua mikasa-lsp via tools/lsp-bridge.ts (tsx) e proc_spawn (@std).
-import { env, proc_spawn, proc_write_line, proc_try_stdout, proc_alive, proc_kill } from @std
+import platform from "./platform.mika"
+import { env, proc_write_line, proc_try_stdout, proc_alive, proc_kill } from @std
 import jsonline from "./jsonline.mika"
 import util from "./util.mika"
 pub const NO_MEMBERS: string = "(no members here)"
@@ -19,6 +20,8 @@ pub class LspSession {
     waiting: bool
     pending: bool
     diags: Vec<string>
+    /// Gravidade por linha (0 = limpa), para o desenho consultar direto.
+    marks: Vec<int>
     diag_uri: string
     def_path: string
     def_line: int
@@ -43,6 +46,7 @@ pub func LspSession offline() {
         waiting: false,
         pending: false,
         diags: [],
+        marks: [],
         diag_uri: "",
         def_path: "",
         def_line: 0,
@@ -53,14 +57,13 @@ pub func LspSession offline() {
 
 func string tsx_runner() {
     root = util.openbuild_root()
-    if root != "" { return root + "\\node_modules\\.bin\\tsx.cmd" }
-    return "tsx"
+    return platform.tsx(root)
 }
 
 pub func string bridge_script() {
     root = util.openbuild_root()
-    if root != "" { return root + "\\tools\\lsp-bridge.ts" }
-    return "tools\\lsp-bridge.ts"
+    if root != "" { return root + platform.sep() + "tools" + platform.sep() + "lsp-bridge.ts" }
+    return "tools" + platform.sep() + "lsp-bridge.ts"
 }
 
 pub func bool start(mut s: LspSession, workspace: string) {
@@ -71,7 +74,7 @@ pub func bool start(mut s: LspSession, workspace: string) {
     s.bridge_path = bridge_script()
     mut argv: Vec<string> = []
     argv.push(s.bridge_path)
-    mut h = proc_spawn(tsx_runner(), argv, workspace)
+    mut h = platform.spawn(tsx_runner(), argv, workspace)
     if h < 0 {
         s.status = "LSP: could not start the bridge"
         return false
@@ -188,12 +191,13 @@ func string read_text(line: string) {
 
 func string uri_to_path(uri: string) {
     if !util.starts_with(uri, "file:///") { return "" }
-    rest = uri.slice(8, uri.byte_len())
+    // No Unix a barra inicial faz parte do caminho.
+    rest = uri.slice(platform.windows() ? 8 : 7, uri.byte_len())
     mut out = ""
     n = rest.byte_len()
     for i in 0..n {
         b = rest.byte_at(i)
-        if b == 47 { out = out + "\\" }
+        if b == 47 { out = out + platform.sep() }
         else { out = out + rest.slice(i, i + 1) }
     }
     return out
@@ -340,6 +344,15 @@ func void read_diagnostics(mut s: LspSession, blob: string) {
         at = next
     }
     s.diags = out
+    mut marks: Vec<int> = []
+    for entry in out {
+        parts = entry.split("¦")
+        row = util.to_int(parts[0]) - 1
+        if row < 0 { continue }
+        while marks.len() <= row { marks.push(0) }
+        if marks[row] == 0 { marks[row] = max(util.to_int(parts[2]), 1) }
+    }
+    s.marks = marks
 }
 
 pub func void close_document(mut s: LspSession, path: string) {

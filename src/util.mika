@@ -1,3 +1,4 @@
+import platform from "./platform.mika"
 import { min, max } from @cmp
 import { env } from @std
 
@@ -5,7 +6,7 @@ import { env } from @std
 pub func string openbuild_root() {
     r = env("OPENBUILD_ROOT")
     if r != "" { return r }
-    return env("CD")
+    return platform.cwd()
 }
 
 pub func int bound(value: int, lo: int, hi: int) {
@@ -56,13 +57,7 @@ pub func int find_sub_from(text: string, needle: string, from: int) {
 }
 
 pub func bool starts_with(hay: string, prefix: string) {
-    hn = hay.byte_len()
-    pn = prefix.byte_len()
-    if pn > hn { return false }
-    for i in 0..pn {
-        if hay.byte_at(i) != prefix.byte_at(i) { return false }
-    }
-    return true
+    return hay.starts_with(prefix)
 }
 
 pub func bool ends_with(hay: string, needle: string) {
@@ -89,16 +84,15 @@ pub func bool is_boundary(b: int) {
 }
 
 /// Colunas que o texto ocupa (um caractere, uma coluna).
+/// Colunas: um caractere cada. Nativo, sem laço por byte.
 pub func int width_of(text: string) {
-    mut n = 0
-    for i in 0..text.byte_len() {
-        if is_boundary(text.byte_at(i)) { n += 1 }
-    }
-    return n
+    return text.len()
 }
 
 /// Byte onde começa a coluna `col`; o fim do texto se ela passar dele.
 pub func int byte_of_col(text: string, col: int) {
+    // Só ASCII: a coluna é o próprio byte.
+    if text.len() == text.byte_len() { return bound(col, 0, text.byte_len()) }
     mut seen = 0
     for i in 0..text.byte_len() {
         if is_boundary(text.byte_at(i)) {

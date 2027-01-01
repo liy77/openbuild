@@ -17,7 +17,15 @@ if ($mk) { $env:MIKASA_BIN = $mk }
 
 if (-not $mk) { $mk = "mikasa" }
 
-& $mk check .
+# Runtime enxuto: so os servicos de @std, @fs, @terminal e processos que o app usa, ligado dentro do
+# proprio executavel. O cargo so recompila o que mudou.
+$repo = Join-Path (Split-Path -Parent $root) "mikasa"
+if (Test-Path -LiteralPath "$repo\Cargo.toml") {
+    $env:CARGO_PROFILE_COMPACT_SDK_CGU1_OPT_LEVEL = "s"
+    $env:CARGO_PROFILE_COMPACT_SDK_CGU1_LTO = "fat"
+    cargo build --quiet --manifest-path "$repo\Cargo.toml" --profile compact-sdk-cgu1 --locked -p astra-vm --bin mikasa-rt --no-default-features --features lean
+    if ($LASTEXITCODE -eq 0) { $env:MIKASA_RT = "$repo\target\compact-sdk-cgu1\mikasa-rt.exe" }
+}
 
 $out = "$root\dist\openbuild.exe"
 $built = $false
@@ -26,6 +34,8 @@ try {
     # O build nativo não sobrescreve a saída: compila ao lado e substitui só se der certo.
     $new = "$root\dist\openbuild.new.exe"
     if (Test-Path -LiteralPath $new) { Remove-Item -Force $new }
+    # Sobras de outras versoes; o que estiver em uso fica.
+    Remove-Item -Force "$root\dist\mikasa-rt-*.exe" -ErrorAction SilentlyContinue
     & $mk build -r --services -o $new src/main.mika
     $built = $LASTEXITCODE -eq 0
     if ($built) {
@@ -52,7 +62,7 @@ if ($built -and (Test-Path -LiteralPath $out)) {
     }
     $bytes = [System.IO.File]::ReadAllBytes($out)[0..1]
     if ($bytes[0] -eq 0x4D -and $bytes[1] -eq 0x5A) {
-        Write-Host "OK: $out (AOT nativo PE)" -ForegroundColor Green
+        Write-Host "OK: $out ($([int]((Get-Item $out).Length / 1KB)) KB)" -ForegroundColor Green
         exit 0
     }
     $tag = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($out)[0..3])

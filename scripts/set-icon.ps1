@@ -74,6 +74,9 @@ if ([Text.Encoding]::ASCII.GetString($now, $len - 8, 8) -eq "MIKADYN1") {
     $codeLen = [BitConverter]::ToInt64($now, $trailer + 8)
     $metaLen = [BitConverter]::ToInt64($now, $trailer + 16)
     $before = Get-SectionStart $bytes ".mika"
+    # A launcher (kind 3) is read from the end of the file: nothing to move.
+    $kind = [BitConverter]::ToInt64($now, $trailer + 24)
+    if ($kind -eq 3) { return }
     if ($offset -eq $before) {
         $moved = [long](Get-SectionStart $now ".mika")
         [Array]::Copy([BitConverter]::GetBytes($moved), 0, $now, $trailer, 8)

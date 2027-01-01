@@ -1,4 +1,5 @@
 // Imagens anexadas ao chat e o visualizador de artifacts.
+import platform from "./platform.mika"
 import { env } from @std
 import { read, is_file } from @fs
 import shell from "./shell.mika"
@@ -28,6 +29,8 @@ pub func bool is_image(path: string) {
 }
 
 func Vec<string> script(action: string, path: string, cols: int, rows: int) {
+    // A leitura e a prévia de imagens usam o PowerShell: só no Windows.
+    if !platform.windows() { return [] }
     home = env("USERPROFILE")
     argv: Vec<string> = ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", util.openbuild_root() + "\\tools\\image.ps1",
         "-Action", action, "-Out", home + "\\.openbuild\\pasted", "-Cols", "${cols}", "-Rows", "${rows}"]

@@ -1,4 +1,5 @@
 // Preferências da interface, em ~/.openbuild-ui
+import platform from "./platform.mika"
 import { read, write, list, is_dir } from @fs
 import { env } from @std
 import util from "./util.mika"
@@ -18,7 +19,7 @@ func string home() {
 
 pub func Settings load() {
     mut s = Settings { pt: false, icons: "auto", left_w: 0, right_w: 0 }
-    path = home() + "\\.openbuild-ui"
+    path = home() + platform.sep() + ".openbuild-ui"
     mut raw = ""
     for name in list(home()) {
         if util.file_name(name) == ".openbuild-ui" { raw = read(path) }
@@ -35,7 +36,7 @@ pub func Settings load() {
 }
 
 pub func void save(pt: bool, icons: string, left_w: int, right_w: int) {
-    _ = write(home() + "\\.openbuild-ui", "lang=" + (pt ? "pt" : "en") + "\nicons=" + icons + "\nleft=" + "${left_w}" + "\nright=" + "${right_w}" + "\n")
+    _ = write(home() + platform.sep() + ".openbuild-ui", "lang=" + (pt ? "pt" : "en") + "\nicons=" + icons + "\nleft=" + "${left_w}" + "\nright=" + "${right_w}" + "\n")
 }
 
 func bool has_nerd(dir: string) {
@@ -50,5 +51,8 @@ func bool has_nerd(dir: string) {
 pub func bool use_nerd(mode: string) {
     if mode == "nerd" { return true }
     if mode == "plain" { return false }
+    if !platform.windows() {
+        return has_nerd(home() + "/.local/share/fonts") || has_nerd(home() + "/Library/Fonts")
+    }
     return has_nerd(env("LOCALAPPDATA") + "\\Microsoft\\Windows\\Fonts") || has_nerd(env("WINDIR") + "\\Fonts")
 }

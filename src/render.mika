@@ -1,3 +1,4 @@
+import platform from "./platform.mika"
 import { Terminal } from @terminal
 import theme from "./theme.mika"
 import grok_theme from "./grok_theme.mika"
@@ -50,29 +51,56 @@ func void item(term: Terminal, st: AppState, row: int, col: int, width: int, tex
     put(term, row, col, util.pad_right(text.replace("\t", " "), width), fg, bg, selected ? 1 : 0)
 }
 
-func void draw_editor_row(term: Terminal, st: AppState, lay: layout.Layout, row: int, index: int) {
+/// O editor inteiro. O que é igual em todas as linhas é calculado uma vez;
+/// cada linha só monta a chave e, se ela já saiu antes, volta pronta.
+func void editor_rows(term: Terminal, st: AppState, lay: layout.Layout) {
+    top_line = st.editor.scroll_row
+    cursor = st.editor.cursor_row
+    total = max(st.editor.lines.len(), 1)
+    size = util.bound(lay.rows * lay.rows / total, 1, lay.rows)
+    top = total <= lay.rows ? 0 : min(top_line * (lay.rows - size) / (total - lay.rows), lay.rows - size)
+    thumb_end = total > lay.rows ? top + size : 0
+    marks = st.lsp.marks.len()
+    mut first_picked = -1
+    mut last_picked = -2
+    mut picked = ""
+    if ed.has_selection(st.editor) {
+        s = ed.selection(st.editor)
+        first_picked = s.r1
+        last_picked = s.r2
+        picked = "${s.r1}.${s.c1}.${s.r2}.${s.c2}"
+    }
+    shape = "E${lay.center_x}.${lay.center}.${st.editor.scroll_col}." + st.editor.language
+    count = st.editor.lines.len()
+    for i in 0..lay.rows {
+        index = top_line + i
+        mark = index < marks ? finder.diag_color(st, index) : -1
+        thumb = i >= top && i < thumb_end
+        mut key = shape + ".${i}.${index}"
+        if thumb { key = key + "t" }
+        if index == cursor { key = key + "c" }
+        if mark >= 0 { key = key + "m${mark}" }
+        if index >= first_picked && index <= last_picked { key = key + "s" + picked }
+        if index < count { key = key + "|" + st.editor.lines[index] }
+        if term.reuse(key) == 0 {
+            bg = index == cursor ? LINE_BG : -1
+            paint_editor_row(term, st, lay, layout.ROW_BODY + i, index, bg, mark, thumb)
+            _ = term.keep()
+        }
+    }
+}
+
+func void paint_editor_row(term: Terminal, st: AppState, lay: layout.Layout, row: int, index: int, bg: int, mark: int, thumb: bool) {
     p = theme.Palette::grok()
     buf = st.editor
     width = lay.center - layout.GUTTER - 1
-    // Barra de rolagem na última coluna.
-    total = max(buf.lines.len(), 1)
-    size = util.bound(lay.rows * lay.rows / total, 1, lay.rows)
-    top = total <= lay.rows ? 0 : min(buf.scroll_row * (lay.rows - size) / (total - lay.rows), lay.rows - size)
-    at = row - layout.ROW_BODY
-    thumb = total > lay.rows && at >= top && at < top + size
-    put(term, row, lay.center_x + lay.center - 1, thumb ? "┃" : " ", p.muted, -1, 0)
-    if index >= buf.lines.len() {
-        put(term, row, lay.center_x, util.pad_right("", lay.center - 1), p.muted, -1, 0)
-        return
-    }
     current = index == buf.cursor_row
-    bg = current ? LINE_BG : -1
+    put(term, row, lay.center_x + lay.center - 1, thumb ? "┃" : " ", p.muted, -1, 0)
     line = buf.lines[index].replace("\t", " ")
     from = util.byte_of_col(line, buf.scroll_col)
     rest = line.slice(from, line.byte_len())
     shown = rest.slice(0, util.byte_of_col(rest, width))
     number = util.pad_right("", layout.GUTTER - 2 - "${index + 1}".byte_len()) + "${index + 1}" + "  "
-    mark = finder.diag_color(st, index)
     put(term, row, lay.center_x, number, mark >= 0 ? mark : (current ? p.accent : grok_theme.line_no_fg()), bg, current || mark >= 0 ? 1 : 0)
     if mark >= 0 { put(term, row, lay.center_x, "●", mark, bg, 1) }
     mut indent = 0
@@ -81,7 +109,7 @@ func void draw_editor_row(term: Terminal, st: AppState, lay: layout.Layout, row:
     for i in 0..indent { guides = guides + ((i + buf.scroll_col) % 4 == 0 ? "│" : " ") }
     _ = term.cursor_to(row, lay.center_x + layout.GUTTER)
     if indent > 0 { _ = term.styled(guides, GUIDE_FG, bg, 0) }
-    highlight.paint_line(term, shown.slice(indent, shown.byte_len()), buf.language, bg)
+    highlight.paint_line(term, st.ux.colored, index, shown.slice(indent, shown.byte_len()), buf.language, bg)
     used = util.width_of(shown)
     if used < width { _ = term.styled(util.pad_right("", width - used), p.text, bg, 0) }
     if !ed.has_selection(buf) { return }
@@ -301,10 +329,6 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
         }
         return
     }
-    if st.view == VIEW_WORKSPACE && st.editor.path != "" {
-        draw_editor_row(term, st, lay, row, st.editor.scroll_row + i)
-        return
-    }
     if st.view == VIEW_GIT && st.diff.len() > 0 {
         at = st.diff_scroll + i
         line = at < st.diff.len() ? st.diff[at] : ""
@@ -404,8 +428,8 @@ func void file_row(term: Terminal, st: AppState, lay: layout.Layout, row: int, a
     mut mark = ""
     for j in 0..st.git_paths.len() {
         changed = st.git_paths[j]
-        if path != "" && (changed == path || (util.ends_with(changed, "\\") && util.starts_with(path, changed))) { mark = st.git_codes[j] }
-        else if dir != "" && util.starts_with(changed, dir + "\\") { mark = "●" }
+        if path != "" && (changed == path || (util.ends_with(changed, platform.sep()) && util.starts_with(path, changed))) { mark = st.git_codes[j] }
+        else if dir != "" && util.starts_with(changed, dir + platform.sep()) { mark = "●" }
     }
     mut fg = dir != "" ? p.accent : p.text
     if mark == "M" || mark == "●" { fg = p.warn }
@@ -475,6 +499,63 @@ func void draw_viewer(term: Terminal, st: AppState, lay: layout.Layout) {
     put(term, layout.ROW_BODY + lay.rows - 1, x + 1, util.clip_ascii(keys, w - 2), m.armed ? p.err : p.muted, -1, m.armed ? 1 : 0)
 }
 
+/// A linha sob o mouse dentro da coluna, ou 0.
+func int pointed(st: AppState, col: int, width: int) {
+    if st.palette_open || st.hover_col < col || st.hover_col >= col + width { return 0 }
+    return st.hover_row
+}
+
+func void left_column(term: Terminal, st: AppState, lay: layout.Layout, side: Vec<panel.Row>) {
+    p = theme.Palette::grok()
+    edge = st.ux.drag == 1 || st.hover_col == lay.left + 1 ? p.accent : p.border
+    focused = st.focus_pane == PANE_AGENTS
+    mut key = "L${lay.rows}.${lay.left}.${st.agent_sel}.${focused}.${pointed(st, 1, lay.left)}.${edge}"
+    for i in 0..lay.rows {
+        at = st.agent_scroll + i
+        if at < side.len() { key = key + "\n" + side[at].kind + side[at].text }
+    }
+    if term.reuse(key) != 0 { return }
+    for i in 0..lay.rows {
+        row = layout.ROW_BODY + i
+        at = st.agent_scroll + i
+        mut text = ""
+        mut fg = p.text
+        mut kind = "space"
+        if at < side.len() {
+            text = " " + side[at].text
+            kind = side[at].kind
+        }
+        if kind == "title" { fg = p.muted }
+        if kind == "new" { fg = p.ok }
+        if kind == "space" || kind == "title" { put(term, row, 1, util.pad_right(text, lay.left), fg, -1, 1) }
+        else { item(term, st, row, 1, lay.left, text, fg, at == st.agent_sel && focused) }
+        put(term, row, lay.left + 1, "│", edge, -1, 0)
+    }
+    _ = term.keep()
+}
+
+func void right_column(term: Terminal, st: AppState, lay: layout.Layout) {
+    p = theme.Palette::grok()
+    edge = st.ux.drag == 2 || st.hover_col == lay.right_x - 1 ? p.accent : p.border
+    mut key = "F${lay.rows}.${lay.right_x}.${lay.right}.${st.file_sel}.${pointed(st, lay.right_x, lay.right)}.${edge}.${st.nerd}"
+    for j in 0..st.git_paths.len() { key = key + st.git_codes[j] + st.git_paths[j] }
+    for i in 0..lay.rows {
+        at = st.file_scroll + i
+        if at < st.files.len() {
+            dir = st.file_dirs[at]
+            open = dir != "" && util.index_of(st.expanded, dir) >= 0
+            key = key + "\n${at}.${open}." + st.file_indent[at] + st.files[at] + "|" + st.file_paths[at] + dir
+        }
+    }
+    if term.reuse(key) != 0 { return }
+    for i in 0..lay.rows {
+        row = layout.ROW_BODY + i
+        put(term, row, lay.right_x - 1, "│", edge, -1, 0)
+        file_row(term, st, lay, row, st.file_scroll + i)
+    }
+    _ = term.keep()
+}
+
 pub func void draw(st: AppState, term: Terminal) {
     p = theme.Palette::grok()
     w = term.width()
@@ -521,9 +602,9 @@ pub func void draw(st: AppState, term: Terminal) {
     mut title = labels[st.view].trim()
     if st.view == VIEW_WORKSPACE && st.editor.path != "" {
         path = st.editor.path
-        root = st.workspace + "\\"
+        root = st.workspace + platform.sep()
         title = util.starts_with(path, root) ? path.slice(root.byte_len(), path.byte_len()) : path
-        title = title.replace("\\", " › ")
+        title = title.replace(platform.sep(), " › ")
     }
     put(term, 3, lay.center_x, util.pad_right(" " + title, lay.center), p.banner_fg, p.banner_bg, 1)
     if st.right_collapsed { item(term, st, 3, lay.right_x, lay.right, "«", p.accent, false) }
@@ -535,30 +616,12 @@ pub func void draw(st: AppState, term: Terminal) {
     mut home_lines: Vec<string> = []
     if st.view == VIEW_AGENT_CHAT { chat_lines = transcript(st, lay.center - 2) }
     else if panel_name(st.view) != "" { panel_lines = panel_rows(st) }
-    else { home_lines = center_lines(st) }
-    for i in 0..lay.rows {
-        row = layout.ROW_BODY + i
-        if !st.left_collapsed {
-            at = st.agent_scroll + i
-            mut text = ""
-            mut fg = p.text
-            mut kind = "space"
-            if at < side.len() {
-                text = " " + side[at].text
-                kind = side[at].kind
-            }
-            if kind == "title" { fg = p.muted }
-            if kind == "new" { fg = p.ok }
-            if kind == "space" || kind == "title" { put(term, row, 1, util.pad_right(text, lay.left), fg, -1, 1) }
-            else { item(term, st, row, 1, lay.left, text, fg, at == st.agent_sel && st.focus_pane == PANE_AGENTS) }
-            put(term, row, lay.left + 1, "│", st.ux.drag == 1 || st.hover_col == lay.left + 1 ? p.accent : p.border, -1, 0)
-        }
-        draw_center_row(term, st, lay, row, i, chat_lines, panel_lines, home_lines)
-        if !st.right_collapsed {
-            put(term, row, lay.right_x - 1, "│", st.ux.drag == 2 || st.hover_col == lay.right_x - 1 ? p.accent : p.border, -1, 0)
-            file_row(term, st, lay, row, st.file_scroll + i)
-        }
-    }
+    else if st.view != VIEW_WORKSPACE || st.editor.path == "" { home_lines = center_lines(st) }
+    // Cada lateral é um bloco: rolar o editor não a muda, e ela volta pronta.
+    if !st.left_collapsed { left_column(term, st, lay, side) }
+    if st.view == VIEW_WORKSPACE && st.editor.path != "" { editor_rows(term, st, lay) }
+    else { for i in 0..lay.rows { draw_center_row(term, st, lay, layout.ROW_BODY + i, i, chat_lines, panel_lines, home_lines) } }
+    if !st.right_collapsed { right_column(term, st, lay) }
 
 
     if st.ux.media.path != "" { draw_viewer(term, st, lay) }

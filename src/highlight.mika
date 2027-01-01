@@ -43,8 +43,39 @@ func bool hash_comments(lang: string) {
     return lang == "py" || lang == "toml" || lang == "yaml" || lang == "ps1" || lang == "sh"
 }
 
-/// Pinta o código a partir do cursor do terminal, sobre o fundo `bg`.
-pub func void paint_line(term: Terminal, line: string, lang: string, bg: int) {
+/// Um trecho de uma só cor.
+pub class Seg {
+    text: string
+    fg: int
+    flags: int
+}
+
+/// Uma linha já separada em trechos; vale enquanto o texto não mudar.
+pub class Colored {
+    source: string
+    lang: string
+    segs: Vec<Seg>
+}
+
+func void add(mut out: Vec<Seg>, text: string, fg: int, flags: int) {
+    out.push(Seg { text: text, fg: fg, flags: flags })
+}
+
+/// Pinta o código a partir do cursor do terminal, sobre o fundo `bg`. O
+/// `cache` evita reler, a cada quadro, as linhas que já estavam na tela.
+pub func void paint_line(term: Terminal, mut cache: Vec<Colored>, slot: int, line: string, lang: string, bg: int) {
+    while cache.len() < 256 { cache.push(Colored { source: "", lang: "", segs: [] }) }
+    at = slot % 256
+    mut entry = cache[at]
+    if entry.source != line || entry.lang != lang {
+        entry = Colored { source: line, lang: lang, segs: split(line, lang) }
+        cache[at] = entry
+    }
+    for s in entry.segs { tui.styled(term, s.text, s.fg, bg, s.flags) }
+}
+
+func Vec<Seg> split(line: string, lang: string) {
+    mut out: Vec<Seg> = []
     n = line.byte_len()
     mut i = 0
     mut plain = 0
@@ -91,13 +122,14 @@ pub func void paint_line(term: Terminal, line: string, lang: string, bg: int) {
             }
         }
         if end > i {
-            if i > plain { tui.styled(term, line.slice(plain, i), grok_theme.plain_fg(), bg, 0) }
-            tui.styled(term, line.slice(i, end), fg, bg, flags)
+            if i > plain { add(out, line.slice(plain, i), grok_theme.plain_fg(), 0) }
+            add(out, line.slice(i, end), fg, flags)
             i = end
             plain = end
         } else {
             i = util.next_boundary(line, i)
         }
     }
-    if n > plain { tui.styled(term, line.slice(plain, n), grok_theme.plain_fg(), bg, 0) }
+    if n > plain { add(out, line.slice(plain, n), grok_theme.plain_fg(), 0) }
+    return out
 }

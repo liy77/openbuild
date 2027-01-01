@@ -1,0 +1,50 @@
+// O que muda entre Windows, Linux e macOS.
+import { env, proc_spawn } from @std
+
+pub func bool windows() {
+    return env("OS") == "Windows_NT"
+}
+
+pub func string sep() {
+    return windows() ? "\\" : "/"
+}
+
+pub func string home() {
+    h = env("USERPROFILE")
+    if h == "" { h = env("HOME") }
+    return h
+}
+
+/// A pasta de onde o app foi aberto.
+pub func string cwd() {
+    d = env("CD")
+    if d == "" { d = env("PWD") }
+    return d
+}
+
+/// O `tsx` instalado no pacote em `root`.
+pub func string tsx(root: string) {
+    if root == "" { return "tsx" }
+    if windows() { return root + "\\node_modules\\.bin\\tsx.cmd" }
+    return root + "/node_modules/.bin/tsx"
+}
+
+/// `proc_spawn` que devolve -1 quando o programa não existe, em vez de
+/// encerrar o app (no Unix nem toda ferramenta vem instalada).
+pub func int spawn(program: string, argv: Vec<string>, dir: string) {
+    if windows() { return proc_spawn(program, argv, dir) }
+    mut wrapped: Vec<string> = ["-c", "command -v \"$0\" >/dev/null 2>&1 && exec \"$0\" \"$@\"", program]
+    for a in argv { wrapped.push(a) }
+    return proc_spawn("sh", wrapped, dir)
+}
+
+/// O `mikasa` usado para listar e buscar arquivos.
+pub func string mikasa() {
+    m = env("MIKASA_BIN")
+    return m == "" ? "mikasa" : m
+}
+
+/// Argumentos de `mikasa fd`/`grep` que pulam as pastas geradas.
+pub func Vec<string> skipping(command: string) {
+    return [command, "--hidden", "--exclude", ".git", "--exclude", "node_modules", "--exclude", "target", "--exclude", "dist", "--exclude", ".mikasa"]
+}

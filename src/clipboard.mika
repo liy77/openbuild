@@ -1,17 +1,27 @@
 // Área de transferência do Windows: Ctrl+V é do terminal, então quem copia somos nós.
+import platform from "./platform.mika"
 import { env } from @std
 import { write } from @fs
 import shell from "./shell.mika"
 
 pub func void copy(text: string) {
-    home = env("USERPROFILE")
+    home = platform.home()
     if home == "" { return }
-    temp = home + "\\.openbuild-clip"
+    temp = home + platform.sep() + ".openbuild-clip"
     if write(temp, text) {
+        if !platform.windows() {
+            // Wayland, X11 ou macOS: o primeiro que existir.
+            pick = "wl-copy < \"$1\" || xclip -selection clipboard < \"$1\" || pbcopy < \"$1\""
+            _ = shell.capture("sh", ["-c", pick, "sh", temp], 5000)
+            return
+        }
         _ = shell.capture("powershell", ["-NoProfile", "-Command", "Get-Content -Raw -Encoding UTF8 -LiteralPath '" + temp + "' | Set-Clipboard"], 5000)
     }
 }
 
 pub func string paste() {
+    if !platform.windows() {
+        return shell.capture("sh", ["-c", "wl-paste -n || xclip -selection clipboard -o || pbpaste"], 5000).trim_end()
+    }
     return shell.capture("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw"], 5000).trim_end()
 }
