@@ -104,7 +104,7 @@ function rowsOf(view: string, ctx: Ctx): Row[] {
       rows.push(["i", `view:${a.file}`, `${mark} ${(a.name.length > 24 ? a.name.slice(0, 23) + "…" : a.name.padEnd(24))} ${size.padStart(8)}   ${a.info.mtime.toLocaleString(pt ? "pt-BR" : "en-US", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}`]);
     }
     if (!list.length) rows.push(["d", "", t("Ask the agent for a report, page or diagram: it is saved here.", "Peça ao agente um relatório, página ou diagrama: fica salvo aqui.")]);
-    else rows.push(["h", "", ""], ["a", `external:${list[0].file}`, t("↗ Open the newest in its app (HTML opens the browser)", "↗ Abrir o mais novo no programa dele (HTML abre o navegador)")]);
+    else rows.push(["h", "", ""], ["a", `external:${list[0].file}`, t("→ Open the newest in its app (HTML opens the browser)", "→ Abrir o mais novo no programa dele (HTML abre o navegador)")]);
   } else if (view === "extensions") {
     const all = scan(root);
     const where = { user: t("user", "usuário"), project: t("project", "projeto"), plugin: "plugin" };

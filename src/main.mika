@@ -254,7 +254,7 @@ func void panel_action(mut st: AppState, index: int, col: int, width: int) {
     rows = panel.rows(st)
     if index < 0 || index >= rows.len() { return }
     row = rows[index]
-    // A marca da direita: ×, + ou ✎.
+    // A marca da direita: ×, + ou ….
     edge = col > 0 && col >= width - 4
     if row.kind == "new" { new_chat(st); return }
     if row.kind == "addproject" { hub.open_studio(st, "add"); return }
@@ -659,9 +659,19 @@ func void click_center(mut st: AppState, lay: layout.Layout, i: int, col: int) {
         hub.activate(st, list[at].key, 1)
         return
     }
-    // A cena da tela inicial: clicar troca.
-    if i < render.scene_rows(st) {
-        st.ux.scene = (st.ux.scene + 1) % space.SCENES
+    // A tela inicial: os três botões, e clicar na cena a troca.
+    if render.at_home(st) {
+        top = render.home_top(st, lay)
+        width = render.button_width(lay)
+        left = lay.center_x + max((lay.center - width) / 2, 0)
+        pick = i - render.home_buttons(st, lay)
+        if pick >= 0 && pick < 3 && col >= left && col < left + width {
+            if pick == 0 { open_palette(st, "") }
+            else if pick == 1 { open_palette(st, "> ") }
+            else { new_chat(st) }
+        } else if i >= top && i < top + render.scene_rows(st) {
+            st.ux.scene = (st.ux.scene + 1) % space.SCENES
+        }
         return
     }
     if st.view == VIEW_AGENT_CHAT {

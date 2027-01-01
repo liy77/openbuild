@@ -264,8 +264,49 @@ pub func Vec<string> panel_rows(st: AppState) {
 /// Quantas linhas a cena ocupa no começo da tela inicial (0 se não couber).
 pub func int scene_rows(st: AppState) {
     if st.view != VIEW_WORKSPACE || st.editor.path != "" { return 0 }
-    room = st.body_rows - 10
-    return room < 6 || st.edit_width < 30 ? 0 : min(room, 10) + 1
+    room = st.body_rows - 9
+    return room < 6 || st.edit_width < 34 ? 0 : min(room, 10) + 1
+}
+
+/// Se o painel do meio mostra a tela inicial.
+pub func bool at_home(st: AppState) {
+    return st.view == VIEW_WORKSPACE && st.editor.path == "" && st.ux.hub.studio == ""
+}
+
+/// A linha do corpo em que o bloco da tela inicial começa: animação, logo e botões.
+pub func int home_top(st: AppState, lay: layout.Layout) {
+    return max((lay.rows - (scene_rows(st) + 7)) / 2, 0)
+}
+
+/// A linha do corpo do primeiro botão; são três seguidas.
+pub func int home_buttons(st: AppState, lay: layout.Layout) {
+    return home_top(st, lay) + scene_rows(st) + 4
+}
+
+pub func int button_width(lay: layout.Layout) {
+    return max(min(lay.center - 4, 44), 10)
+}
+
+func void draw_home(term: Terminal, st: AppState, lay: layout.Layout) {
+    if !at_home(st) { return }
+    p = theme.Palette::current()
+    logo = layout.ROW_BODY + home_top(st, lay) + scene_rows(st) + 1
+    wide = lay.center >= 40
+    first = wide ? "█▀█ █▀█ █▀▀ █▄ █ █▄▄ █ █ █ █   █▀▄" : "OPENBUILD"
+    col = lay.center_x + max((lay.center - util.width_of(first)) / 2, 0)
+    put(term, logo, col, first, p.accent, -1, 1)
+    if wide { put(term, logo + 1, col, "█▄█ █▀▀ ██▄ █ ▀█ █▄█ █▄█ █ █▄▄ █▄▀", p.accent, -1, 1) }
+    labels = [i18n.t(st.pt, "Open a file", "Abrir arquivo"), i18n.t(st.pt, "Files and commands", "Arquivos e comandos"), i18n.t(st.pt, "New chat", "Nova conversa")]
+    keys = ["", "Ctrl+P", "Ctrl+L"]
+    width = button_width(lay)
+    left = lay.center_x + max((lay.center - width) / 2, 0)
+    for i in 0..3 {
+        row = layout.ROW_BODY + home_buttons(st, lay) + i
+        if row >= layout.ROW_BODY + lay.rows { break }
+        bg = hovered(st, row, left, width) ? p.hover : p.panel
+        text = util.pad_right("  " + labels[i], width - util.width_of(keys[i]) - 2) + keys[i] + "  "
+        put(term, row, left, util.pad_right(text, width), p.text, bg, 0)
+    }
 }
 
 /// O mascote do bot: uma linha na lista e no chat, quatro no editor.
@@ -312,9 +353,9 @@ func void draw_scene(term: Terminal, st: AppState, lay: layout.Layout) {
     wide = min(lay.center - 4, 32)
     now = st.ux.boot < 100 ? now_ms() : st.ux.done_at
     col = lay.center_x + (lay.center - wide) / 2
-    motion.scene(term, layout.ROW_BODY, col, st.ux.scene, wide, rows, now - st.ux.boot_at, st.ux.boot)
+    motion.scene(term, layout.ROW_BODY + home_top(st, lay), col, st.ux.scene, wide, rows, now - st.ux.boot_at, st.ux.boot)
 
-    motion.caption(term, layout.ROW_BODY + rows, lay.center, lay.center_x, st.ux.scene, st.pt, i18n.t(st.pt, "loading agent", "carregando agente"), st.ux.boot)
+    motion.caption(term, layout.ROW_BODY + home_top(st, lay) + rows, lay.center, lay.center_x, st.ux.scene, st.pt, i18n.t(st.pt, "loading agent", "carregando agente"), st.ux.boot)
 }
 
 /// O estúdio no painel do meio: o bot e seus campos, ou um projeto novo.
@@ -343,7 +384,7 @@ func void draw_studio(term: Terminal, st: AppState, lay: layout.Layout) {
         if top + i - first >= lay.rows { break }
         entry = list[i]
         if st.ux.hub.ask == entry.key {
-            put(term, row, x + 1, "› ", p.accent, -1, 1)
+            put(term, row, x + 1, "❯ ", p.accent, -1, 1)
             input(term, row, x + 3, w - 5, st.ux.hub.input, "…")
         } else {
             mut fg = entry.key == "delete" ? p.err : (entry.key == "use" ? p.ok : p.text)
@@ -382,14 +423,7 @@ pub func Vec<string> center_lines(st: AppState) {
         return out
     }
     // O espaço da cena do carregamento, desenhada por cima.
-    for _i in 0..scene_rows(st) { out.push("") }
-    out.push("")
-    out.push("  █▀█ █▀█ █▀▀ █▄ █ █▄▄ █ █ █ █   █▀▄")
-    out.push("  █▄█ █▀▀ ██▄ █ ▀█ █▄█ █▄█ █ █▄▄ █▄▀")
-    out.push("")
-    out.push(i18n.t(pt, "  Click a file on the right to open it", "  Clique num arquivo à direita para abrir"))
-    out.push(i18n.t(pt, "  Ctrl+P  find a file or command", "  Ctrl+P  procurar arquivo ou comando"))
-    out.push(i18n.t(pt, "  The wheel scrolls the list under the pointer", "  Roda do mouse rola a lista sob o cursor"))
+    // A tela inicial é desenhada por `draw_home`, num bloco só.
     return out
 }
 
@@ -427,7 +461,7 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
                 if st.harness.permission != "" { title = i18n.t(st.pt, " allow? y = yes · n = no · a = always ", " permitir? y = sim · n = não · a = sempre ") }
                 frame(term, x, row, w - 1, 1, title, st.focus_pane == PANE_EDITOR ? p.accent : p.border)
             } else if i == lay.rows - 2 {
-                put(term, row, x + 2, "› ", p.accent, -1, 1)
+                put(term, row, x + 2, "❯ ", p.accent, -1, 1)
                 if st.harness.permission != "" {
                     put(term, row, x + 4, util.pad_right(st.harness.permission, input_width(lay)), p.warn, -1, 1)
                     return
@@ -443,7 +477,8 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
                 line = lines[at]
                 mut fg = p.text
                 if line.head { fg = line.mine ? p.accent : p.mocida }
-                else if util.starts_with(line.text, "  ⚙") { fg = p.muted }
+                else if line.text.trim().starts_with("⎿ error") || line.text.trim().starts_with("⎿ denied") { fg = p.err }
+                else if util.starts_with(line.text, "  ● ") || line.text.trim().starts_with("⎿") { fg = p.muted }
                 else if util.starts_with(line.text, "  ✗") { fg = p.err }
                 else if st.thinking && line.text.contains("▒") { fg = motion.gradient((now_ms() / 30) % 100) }
                 if !line.head && line.color != 0 { block_line(term, st, row, x, w, line, 300 + i) }
@@ -837,6 +872,7 @@ pub func void draw(st: AppState, term: Terminal) {
     if st.view == VIEW_WORKSPACE && st.editor.path != "" { editor_rows(term, st, lay) }
     else { for i in 0..lay.rows { draw_center_row(term, st, lay, layout.ROW_BODY + i, i, chat_lines, panel_lines, home_lines) } }
     if !st.right_collapsed { right_column(term, st, lay) }
+    draw_home(term, st, lay)
     draw_scene(term, st, lay)
 
 

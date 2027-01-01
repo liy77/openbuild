@@ -137,8 +137,8 @@ pub func Vec<Entry> entries(st: AppState) {
     out.push(Entry { key: "memory", label: i18n.t(pt, "Memory       ${bot.notes} notes · Enter clears", "Memória      ${bot.notes} notas · Enter limpa") })
     out.push(Entry { key: "sprite", label: i18n.t(pt, "Shape        ‹ ", "Forma        ‹ ") + sprites[bot.sprite % pixels.BOTS] + " ›" })
     out.push(Entry { key: "color", label: i18n.t(pt, "Color        ", "Cor          ") + "‹ ■■ ${bot.color % pixels.COLORS + 1}/${pixels.COLORS} ›" })
-    out.push(Entry { key: "use", label: i18n.t(pt, "▶ Chat with this bot", "▶ Conversar com este bot") })
-    out.push(Entry { key: "duplicate", label: i18n.t(pt, "⧉ Duplicate bot", "⧉ Duplicar bot") })
+    out.push(Entry { key: "use", label: i18n.t(pt, "❯ Chat with this bot", "❯ Conversar com este bot") })
+    out.push(Entry { key: "duplicate", label: i18n.t(pt, "+ Duplicate bot", "+ Duplicar bot") })
     out.push(Entry { key: "delete", label: i18n.t(pt, "✗ Delete bot", "✗ Apagar bot") })
     return out
 }

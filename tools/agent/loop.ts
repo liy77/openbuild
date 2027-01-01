@@ -105,28 +105,40 @@ async function useAll<T>(calls: T[], name: (c: T) => string, run: (c: T) => Prom
   return out;
 }
 
+/** The first line of a result, and how many more there are. */
+function outcome(out: string) {
+  const lines = out.trimEnd().split("\n");
+  return `${lines[0].slice(0, 100)}${lines.length > 1 ? `  (+${lines.length - 1} lines)` : ""}`;
+}
+
 async function useTool(turn: Turn, name: string, input: Record<string, any>): Promise<{ out: string; failed: boolean }> {
   const line = describe(name, input);
   const spec = offered(turn).find((t) => t.name === name);
+  let shown = false;
   try {
     if (!spec) throw new Error([...TOOLS, ...turn.extra.specs].some((t) => t.name === name) ? "not allowed for this chat" : `unknown tool ${name}`);
     const diff = diffOf(name, input, turn.ctx.root);
     if (diff) turn.events.tool(diff);
     const asks = turn.mode === "ask" || (turn.mode === "edits" && groupOf(name) !== "write");
     if (spec.risky && asks && !(await turn.events.permit(line))) {
-      turn.events.tool(`✗ ${line} (denied)`);
+      turn.events.tool(`● ${line}`);
+      turn.events.tool("  ⎿ denied");
       return { out: "The user denied this call.", failed: true };
     }
-    turn.events.tool(`⚙ ${line}`);
+    // What changes things shows before it runs; reads, which run together, show with their result.
+    if (spec.risky) { turn.events.tool(`● ${line}`); shown = true; }
     await runHooks(turn.extra.hooks, "PreToolUse", name, input, turn.ctx.root);
     const call = turn.extra.calls.get(name);
     const out = call ? await call(input) : await execute(name, input, turn.ctx);
     await runHooks(turn.extra.hooks, "PostToolUse", name, input, turn.ctx.root);
+    if (!shown) turn.events.tool(`● ${line}`);
+    turn.events.tool(`  ⎿ ${outcome(out)}`);
     return { out, failed: false };
   } catch (e) {
     if (turn.ctx.signal.aborted) throw e;
     const message = (e as Error).message;
-    turn.events.tool(`✗ ${line}: ${message.slice(0, 120)}`);
+    if (!shown) turn.events.tool(`● ${line}`);
+    turn.events.tool(`  ⎿ error: ${message.replace(/\s+/g, " ").slice(0, 120)}`);
     return { out: `error: ${message}`, failed: true };
   }
 }

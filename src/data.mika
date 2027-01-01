@@ -291,7 +291,7 @@ pub func void harness_tick(mut st: AppState) {
     if !st.thinking || !st.harness.finished { return }
     mut text = st.harness.pending_text.trim()
     if text == "" { text = i18n.t(st.pt, "(empty response)", "(resposta vazia)") }
-    if st.ux.compacting && !text.contains("⚠") {
+    if st.ux.compacting && !text.contains("✗") {
         // The summary takes the place of the conversation.
         head = i18n.t(st.pt, "Summary of the conversation so far:\n", "Resumo da conversa até aqui:\n")
         mut only: Vec<chat.Message> = []

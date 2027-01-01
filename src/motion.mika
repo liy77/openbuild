@@ -97,7 +97,7 @@ pub func void half(term: Terminal, top: int, bottom: int, bg: int) {
 pub func void caption(term: Terminal, row: int, width: int, col: int, kind: int, pt: bool, step: string, progress: int) {
     p = theme.Palette::current()
     done = progress >= 100
-    text = done ? "✔ " + (pt ? "pronto" : "done") : space.name(kind, pt) + "  " + step + " ${progress}%"
+    text = done ? "✓ " + (pt ? "pronto" : "done") : space.name(kind, pt) + "  " + step + " ${progress}%"
     left = col + max((width - util.width_of(text)) / 2, 0)
     _ = term.cursor_to(row, col)
     _ = term.styled(util.pad_right("", width), -1, -1, 0)

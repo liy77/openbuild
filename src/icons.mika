@@ -55,5 +55,5 @@ pub func string branch(nerd: bool) {
 }
 
 pub func string agent(nerd: bool) {
-    return nerd ? "󰚩 " : "◆ "
+    return nerd ? "󰚩  " : "◆ "
 }

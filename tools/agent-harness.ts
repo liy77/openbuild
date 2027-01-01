@@ -314,6 +314,7 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
   const began = Date.now();
   let steps = 0;
   const changed = new Set<string>();
+  let writing = "";
   const summary = () => {
     if (!steps) return;
     const files = changed.size ? tr(` · ${changed.size} file(s) changed`, ` · ${changed.size} arquivo(s) alterado(s)`) : "";
@@ -357,12 +358,17 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
         },
         token: (text) => reply(id, { event: "token", text }),
         tool: (line) => {
-          const used = /^⚙ (\S+) ?(.*)$/.exec(line);
+          const used = /^● (\S+) ?(.*)$/.exec(line);
           if (used) {
             steps++;
-            if (used[1] === "edit_file" || used[1] === "write_file") changed.add(used[2]);
+            writing = used[1] === "edit_file" || used[1] === "write_file" ? used[2] : "";
+          } else if (line.startsWith("  ⎿") && writing) {
+            // Only a write that went through changed a file.
+            if (!/^  ⎿ (error|denied)/.test(line)) changed.add(writing);
+            writing = "";
           }
-          reply(id, { event: "token", text: `\n${line}\n` });
+          // A result sits right under its call.
+          reply(id, { event: "token", text: line.startsWith("  ⎿") ? `${line}\n` : `\n${line}\n` });
         },
         permit: (detail) => {
           if (allowAll) return Promise.resolve(true);
