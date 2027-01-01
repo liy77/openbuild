@@ -1,5 +1,5 @@
 ﻿# -Llvm builds with Mikasa's experimental LLVM backend instead (Windows x64, needs clang).
-param([switch]$Llvm)
+param([switch]$Dynamic)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $root
@@ -37,7 +37,7 @@ if (Test-Path -LiteralPath "$repo\Cargo.toml") {
 
 $out = "$root\dist\openbuild.exe"
 
-if ($Llvm) {
+if (-not $Dynamic) {
     # The compiler and its runtime library must come from the same sources.
     $env:CARGO_PROFILE_COMPACT_SDK_CGU1_OPT_LEVEL = "z"
     cargo build --quiet --manifest-path "$repo\Cargo.toml" --release -p mikasa-managed
@@ -51,6 +51,7 @@ if ($Llvm) {
     & "$root\scripts\set-icon.ps1" -Exe $new -Ico "$root\assets\openbuild.ico"
     if (Test-Path -LiteralPath $out) { Rename-Item -LiteralPath $out -NewName "openbuild.old-$(Get-Random).exe" }
     Move-Item $new $out
+    Remove-Item -Force "$root\dist\openbuild.new.lib" -ErrorAction SilentlyContinue
     Remove-Item -Force "$root\dist\openbuild.old*.exe" -ErrorAction SilentlyContinue
     Write-Host "OK: $out ($([int]((Get-Item $out).Length / 1KB)) KB, LLVM)" -ForegroundColor Green
     exit 0
@@ -72,6 +73,7 @@ try {
             Rename-Item -LiteralPath $out -NewName "openbuild.old-$(Get-Random).exe"
         }
         Move-Item $new $out
+    Remove-Item -Force "$root\dist\openbuild.new.lib" -ErrorAction SilentlyContinue
         Remove-Item -Force "$root\dist\launcher.exe" -ErrorAction SilentlyContinue
         Remove-Item -Force "$root\dist\openbuild.old*.exe" -ErrorAction SilentlyContinue
     }
