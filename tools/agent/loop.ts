@@ -2,6 +2,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { toolsFor, execute, describe, TOOLS, type Mode, type ToolContext, type ToolSpec } from "./tools.js";
 import { runHooks, type Hook } from "./extensions.js";
+import { noteHeaders } from "./limits.js";
 import { estimate } from "./usage.js";
 
 export type Events = {
@@ -62,6 +63,7 @@ async function post(turn: Turn, headers: Record<string, string>, body: unknown) 
       body: JSON.stringify(body),
       signal: turn.ctx.signal,
     });
+    noteHeaders(turn.url, res.headers);
     if (res.ok) return res;
     const text = (await res.text()).replace(/\s+/g, " ").slice(0, 300);
     if (attempt >= 3 || (res.status !== 429 && res.status < 500)) throw new Error(`${res.status} ${text}`);

@@ -1,5 +1,6 @@
 /** Token ledger, spending limits and context budget, kept in ~/.openbuild/usage.json. */
 import path from "node:path";
+import { providerLimits, type Provider } from "./limits.js";
 import { home, prefs, readJson, writeJson } from "./store.js";
 
 export type Spent = { in: number; out: number; requests: number };
@@ -99,11 +100,32 @@ export const nextStep = (n: number) => LIMIT_STEPS.find((s) => s > n) ?? 0;
 type Row = [kind: "h" | "i" | "a" | "d" | "g" | "w" | "e", id: string, label: string];
 
 /** The Usage tab: limits, the last seven days and today by provider. */
-export function usageRows(pt: boolean, now = new Date()): Row[] {
+/** The account limits of each provider, as the provider reports them. */
+function providerRows(pt: boolean, providers: Provider[], now: Date): Row[] {
+  const t = (en: string, br: string) => (pt ? br : en);
+  const rows: Row[] = [["h", "", t("PROVIDER LIMITS", "LIMITES DOS PROVEDORES")]];
+  for (const p of providers) {
+    rows.push(["d", "", p.note ? `${p.name}  (${p.note})` : p.name]);
+    for (const w of p.windows) {
+      const kind = w.percent >= 90 ? "e" : w.percent >= 70 ? "w" : "g";
+      let reset = "";
+      if (w.resets) {
+        const minutes = Math.max(Math.round((w.resets - now.getTime()) / 60000), 0);
+        const left = minutes >= 2880 ? `${Math.round(minutes / 1440)} d` : minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`;
+        reset = `  ${t("resets in", "renova em")} ${left}`;
+      }
+      rows.push([kind, "", `  ${w.label.padEnd(9)} ${bar(w.percent / 100, 24)}  ${Math.round(w.percent)}%${reset}`]);
+    }
+  }
+  rows.push(["h", "", ""]);
+  return rows;
+}
+
+export async function usageRows(pt: boolean, now = new Date(), providers?: Provider[]): Promise<Row[]> {
   const t = (en: string, br: string) => (pt ? br : en);
   const p = prefs();
   const l = ledger();
-  const rows: Row[] = [];
+  const rows = providerRows(pt, providers ?? (await providerLimits(t)), now);
   const limitRow = (label: string, used: number, limit: number): Row => {
     const ratio = limit ? used / limit : 0;
     const kind = ratio >= 0.9 ? "e" : ratio >= 0.7 ? "w" : "g";
@@ -111,7 +133,7 @@ export function usageRows(pt: boolean, now = new Date()): Row[] {
     return [kind, "", `${label.padEnd(9)} ${text}`];
   };
   const used = total(l.days[day(now)]);
-  rows.push(["h", "", t("LIMITS", "LIMITES")]);
+  rows.push(["h", "", t("MY BUDGETS", "MEUS TETOS")]);
   rows.push(limitRow(t("Today", "Hoje"), used, p.dailyLimit));
   rows.push(limitRow(t("Session", "Sessão"), session, p.sessionLimit));
   rows.push(["a", "set:dailyLimit", `${t("Daily limit", "Limite diário")}: ${p.dailyLimit ? short(p.dailyLimit) : t("off", "desligado")}   ${t("(click to change)", "(clique para mudar)")}`]);

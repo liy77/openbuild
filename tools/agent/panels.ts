@@ -84,7 +84,6 @@ function rowsOf(view: string, ctx: Ctx): Row[] {
   const { root, pt } = ctx;
   const t = (en: string, br: string) => (pt ? br : en);
   const rows: Row[] = [];
-  if (view === "usage") return usageRows(pt);
   if (view === "auto") {
     const list = automations(root);
     const on = prefs().scheduled;
@@ -197,6 +196,6 @@ export async function panel(view: string, action: string, ctx: Ctx, appRoot: str
     if (arg === "defaultMode") p.defaultMode = p.defaultMode === "ask" ? "auto" : p.defaultMode === "auto" ? "plan" : "ask";
     savePrefs(p);
   }
-  reply.rows = join(rowsOf(view, ctx));
+  reply.rows = join(view === "usage" ? await usageRows(ctx.pt) : rowsOf(view, ctx));
   return reply;
 }
