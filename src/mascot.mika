@@ -26,12 +26,13 @@ func string at(art: string, x: int, y: int) {
 }
 
 /// O ponto aceso? Os olhos são buracos no corpo. Pose 1 pisca, 2 e 4 olham para
-/// a direita, 3 para a esquerda.
+/// a direita, 3 para a esquerda. Cada olho ocupa as duas linhas de células, então
+/// tudo o que muda nele muda nas duas no mesmo quadro.
 func bool lit(art: string, pose: int, x: int, y: int) {
     own = at(art, x, y)
     if own == "." { return false }
-    // Piscando, só a linha de baixo do olho fica aberta.
-    if pose == 1 { return !(own == "o" && y == 2) }
+    // Piscando, o olho inteiro fecha.
+    if pose == 1 { return true }
     mut from = x
     if pose == 3 { from = x + 1 }
     else if pose != 0 { from = x - 1 }
@@ -68,4 +69,27 @@ test "every mascot is four cells by two with eyes that blink" {
         assert cells(shape, 0, 1, 0) + cells(shape, 0, 1, 1) != cells(shape, 1, 1, 0) + cells(shape, 1, 1, 1), "blink ${shape}"
     }
     assert cells(0, 0, 1, 0).byte_len() == 12
+}
+
+test "eyes keep their shape and move as one in every frame" {
+    for shape in 0..pixels.BOTS {
+        art = pattern(shape)
+        for pose in 0..5 {
+            dx = pose == 2 || pose == 4 ? 1 : (pose == 3 ? -1 : 0)
+            for y in 0..TALL {
+                for x in 0..WIDE {
+                    hole = at(art, x, y) != "." && !lit(art, pose, x, y)
+                    // Olhos fechados: nenhum buraco. Nos outros quadros, a pose 0 deslocada por inteiro.
+                    eye = pose != 1 && at(art, x, y) != "." && at(art, x - dx, y) == "o"
+                    assert hole == eye, "shape ${shape} pose ${pose} at ${x},${y}"
+                }
+            }
+        }
+        // Nenhum olho do desenho se perde na borda do corpo ao olhar para os lados.
+        for y in 0..TALL {
+            for x in 0..WIDE {
+                if at(art, x, y) == "o" { assert at(art, x - 1, y) != "." && at(art, x + 1, y) != ".", "edge ${shape}" }
+            }
+        }
+    }
 }
