@@ -12,11 +12,21 @@ Mouse and keyboard editing · language servers · AI suggestions · a tool-using
 
 ![The editor in Windows Terminal](assets/screens/editor.png)
 
-| The agent working | Usage and limits |
-|---|---|
-| ![Chat with the agent](assets/screens/working.png) | ![Usage tab](assets/screens/usage.png) |
+**Watch the promo:** [English](assets/openbuild-promo-en.mp4) · [Português](assets/openbuild-promo-pt.mp4) (about one minute, no sound)
 
-<sub>Screenshots from Windows Terminal, with a local stand-in model and sample usage numbers.</sub>
+| It asks before changing | Done, and `/undo` if you want |
+|---|---|
+| ![Approving an edit](assets/screens/approval.png) | ![The finished answer](assets/screens/working.png) |
+
+| Subagents in parallel | Git without leaving the app |
+|---|---|
+| ![Two explorers working](assets/screens/subagents.png) | ![Git view](assets/screens/git.png) |
+
+| Usage and limits | Themes |
+|---|---|
+| ![Usage tab](assets/screens/usage.png) | ![Theme picker](assets/screens/themes.png) |
+
+<sub>Screenshots and video from Windows Terminal, with a local stand-in model and sample usage numbers.</sub>
 
 ## Features
 
@@ -26,24 +36,37 @@ Mouse and keyboard editing · language servers · AI suggestions · a tool-using
 - Completion at the cursor, hover, go to definition and diagnostics through LSP (Mikasa, Rust, TypeScript, Python, Go and more)
 - Gray inline AI suggestions, accepted with `Tab`
 
-**Navigation**
+**Navigation and Git**
 - A Telescope-style finder with preview: files, text, symbols, tabs, problems and commands
-- File tree with icons and Git status, resizable and collapsible side panels
-- Git diff view and project search
+- File tree with icons and Git status, resizable side panels, project search
+- Git view: diff, stage, commit, push and open a pull request with `gh`, each confirmed first; never forces
 
 **Agent**
 - Reads, searches, edits and runs commands in your project, asking first
-- Web search and fetch through Firecrawl or SearXNG
-- Paste images into the chat and see them in the terminal
-- Skills, MCP servers, hooks, plugins, automations and an artifact viewer
-- Reads run in parallel, and rate limits and server errors are retried
-- Several conversations answer at once, each with its own approval and stop
-- `/room rivet brasa 6` (or **New bot room**) makes bots talk in turns, up to a limit; type to step in, Esc stops
+- **Checkpoints:** `/undo` and `/redo` revert what a turn changed, without touching your Git history
+- **Permissions:** allow, ask and deny rules per project, kept outside the project
+- **Subagents** (read-only explorers and general helpers, in parallel) and a code mode that chains tools
+- **Your own** slash commands and agents, as markdown files
+- Browser tools that drive the installed Edge or Chrome with a clean profile
+- Web search and fetch through Firecrawl or SearXNG, and images pasted into the chat
+- Skills, MCP servers, hooks, plugins, automations (interval, cron, daily, local webhook) and artifacts
+- Optional formatting of the files the agent writes, with formatters you already have
+- Voice input, off by default
+
+**Conversations**
+- Several answer at once, each with its own approval and stop
+- `/fork`, `/edit`, `/rename`, `/pin`, `/delete`, `/find`, `/export`
+- `/room rivet brasa 6` (or **New bot room**) makes bots talk in turns
+- A git worktree per chat, and extra repository folders
+
+**Beyond the terminal**
+- A headless API with a small CLI, and a phone-friendly web page
+- Providers: Grok Build, xAI, Anthropic, OpenAI, OpenRouter, Gemini, OpenCode, Ollama, LM Studio, your own, and installed ACP agents
 
 **Usage and context**
-- A meter in the status bar: context in use out of the model's window, and today's tokens
+- A meter in the status bar: context in use and today's tokens
 - A **Usage** tab with daily and session limits, the last seven days and today by provider
-- `/compact` replaces the conversation with a summary; long sessions drop old tool output by themselves
+- `/compact` replaces the conversation with a summary
 
 ## Requirements
 
@@ -174,6 +197,24 @@ Click an artifact to preview it: `O` opens it in its app, `C` copies the path, `
 Hooks, MCP servers and plugins that come from a project stay off until you turn them on.
 
 For web search, use `/firecrawl <key>`, `FIRECRAWL_URL` for a self-hosted Firecrawl, or `SEARXNG_URL`.
+
+## Commands, agents and providers
+
+- **Commands:** `name.md` in `.openbuild/commands` (project) or `~/.openbuild/commands` becomes `/name`. `$ARGUMENTS` and `$1`, `$2` are replaced. A project command that runs shell lines stays off until you enable it.
+- **Agents:** `.openbuild/agents/name.md` or `~/.openbuild/agents/name.md`, with `description`, `model`, `tools` and `steps` in the header and the system prompt below. Pick one with `/agent name`. An agent can only narrow what is allowed.
+- **Providers:** `~/.openbuild/providers.json` takes `{ "providers": [{ "id", "label", "baseUrl", "auth", "models" }] }`, with `"auth": "none"` for a local server. `/models` reads the model list.
+
+## Checkpoints and permissions
+
+`/undo [N]` reverts the files of the last N turns (`/undo chat` also drops them from the conversation) and `/redo` brings them back. In an approval, `Ctrl+Y` allows once, `Ctrl+A` always allows that exact call in this project, and `Ctrl+N` declines. Rules are JSON files under `~/.openbuild/permissions`.
+
+## Phone access
+
+```powershell
+npx tsx tools/remote.ts --workspace C:\path\to\project
+```
+
+Open the link it prints and pair with the code. It listens on `127.0.0.1`; `--lan <private or Tailscale IP>` opens it to that network over plain HTTP.
 
 ## Headless API
 
