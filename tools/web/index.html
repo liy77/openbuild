@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>OpenBuild</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="top">
+  <header>
+    <button id="back" type="button" hidden>&larr;</button>
+    <h1 id="title">OpenBuild</h1>
+    <span id="state"></span>
+    <button id="language" type="button">PT</button>
+  </header>
+  <p id="notice" role="status" hidden></p>
+  <div id="approvals"></div>
+  </div>
+
+  <main id="pair" hidden>
+    <p id="pairHelp"></p>
+    <form id="pairForm">
+      <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" required>
+      <button id="pairButton" type="submit"></button>
+    </form>
+  </main>
+
+  <main id="list" hidden>
+    <button id="newChat" type="button"></button>
+    <ul id="chats"></ul>
+  </main>
+
+  <main id="chat" hidden>
+    <div id="messages"></div>
+  </main>
+
+  <form id="composer" hidden>
+    <textarea id="text" rows="2"></textarea>
+    <div>
+      <select id="mode">
+        <option value="ask"></option>
+        <option value="plan"></option>
+      </select>
+      <button id="stop" type="button" hidden></button>
+      <button id="send" type="submit"></button>
+    </div>
+  </form>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -91,7 +91,8 @@ func int score(text: string, query: string) {
 }
 
 func Vec<string> fuzzy(entries: Vec<string>, query: string, commands: bool) {
-    wanted = query.to_lowercase().replace("/", platform.sep()).replace(" ", "")
+    // Paths use the platform separator; command names keep their "/".
+    wanted = (commands ? query.to_lowercase() : query.to_lowercase().replace("/", platform.sep())).replace(" ", "")
     mut names: Vec<string> = []
     mut points: Vec<int> = []
     for entry in entries {

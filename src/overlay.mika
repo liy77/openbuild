@@ -2,6 +2,13 @@
 import gallery from "./media.mika"
 import highlight from "./highlight.mika"
 import hubstate from "./hubstate.mika"
+import commands from "./commands.mika"
+import gitui from "./gitui.mika"
+import keymap from "./keymap.mika"
+import userthemes from "./userthemes.mika"
+import sessions from "./sessions.mika"
+import worktrees from "./worktrees.mika"
+import voice from "./voice.mika"
 
 /// Busca, hover e área de transferência.
 pub class Overlay {
@@ -47,9 +54,16 @@ pub class Overlay {
     /// O mesmo para a prévia e o visualizador.
     peek: highlight.Cache
     hub: hubstate.Hub
+    cmds: commands.State
+    git: gitui.State
+    sess: sessions.State
+    wt: worktrees.State
+    mic: voice.State
     /// O tema escolhido e o último mandado ao terminal.
     picked: int
     painted: int
+    themes: Vec<userthemes.UserTheme>
+    keys: keymap.Keys
     /// Carregamento: 0 a 100, quando começou, quando terminou e a cena.
     boot: int
     boot_at: int

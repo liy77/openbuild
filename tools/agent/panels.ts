@@ -2,13 +2,15 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, readdirSync, statSync, writeFileSync, rmSync } from "node:fs";
 import path from "node:path";
+import { agentsOf } from "./agents.js";
+import { automations, describe, DEFAULT_PORT, runCommand, tick, tokenFile, toggleWebhook, triggered, type Automation } from "./automations.js";
+import { visible } from "./commands.js";
 import { CATALOG, addFromCatalog, scan, toggle } from "./extensions.js";
 import { ensure, home, local, prefs, readJson, savePrefs } from "./store.js";
 import { nextStep, parseLimit, short, usageRows } from "./usage.js";
 
 export type Reply = { rows: string; open?: string; prompt?: string; message?: string };
 type Row = [kind: "h" | "i" | "a" | "d" | "g" | "w" | "e", id: string, label: string];
-type Automation = { name: string; prompt?: string; command?: string; everyMinutes?: number };
 type Ctx = { root: string; pt: boolean; hasKey: (host: string) => boolean };
 
 const join = (rows: Row[]) => rows.map((r) => r.map((c) => c.replace(/[¦\r\n\t]+/g, " ")).join("¦")).join("\n");
@@ -19,17 +21,10 @@ const sample: { automations: Automation[] } = {
     { name: "Review my changes", prompt: "Review the uncommitted changes and list real problems, most serious first." },
     { name: "Explain this project", prompt: "Explain what this project does and how it is organised." },
     { name: "Git status", command: "git status --short", everyMinutes: 10 },
+    { name: "Morning review", prompt: "Review the changes of the last day.", cron: "0 9 * * 1-5" },
+    { name: "Nightly log", command: "git log -5 --oneline", daily: "23:00", webhook: true },
   ],
 };
-
-function automations(root: string) {
-  const out: (Automation & { id: string; file: string })[] = [];
-  for (const file of [path.join(local(root), "automations.json"), path.join(home(), "automations.json")]) {
-    const list = readJson<{ automations?: Automation[] }>(file, {}).automations || [];
-    for (const a of list) out.push({ ...a, file, id: `${file}:${a.name}:${a.command || a.prompt}` });
-  }
-  return out;
-}
 
 export function artifactsDir(root: string) {
   return path.join(local(root), "artifacts");
@@ -45,41 +40,6 @@ function artifacts(root: string) {
   } catch { return []; }
 }
 
-function runCommand(root: string, a: Automation) {
-  return new Promise<string>((resolve) => {
-    const child = spawn(a.command!, { cwd: root, shell: true, windowsHide: true });
-    let out = "";
-    const timer = setTimeout(() => child.kill(), 120000);
-    child.stdout.on("data", (c) => (out += c));
-    child.stderr.on("data", (c) => (out += c));
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      mkdirSync(artifactsDir(root), { recursive: true });
-      const file = path.join(artifactsDir(root), a.name.replace(/[^\w.-]+/g, "-").toLowerCase() + ".log");
-      writeFileSync(file, `$ ${a.command}\n${new Date().toISOString()} exit ${code}\n\n${out.slice(0, 200000)}`, "utf8");
-      resolve(file);
-    });
-  });
-}
-
-const timers = new Map<string, NodeJS.Timeout>();
-
-/** As agendadas rodam enquanto o OpenBuild está aberto. */
-export function schedule(root: string) {
-  const enabled = prefs().scheduled;
-  for (const t of timers.values()) clearInterval(t);
-  timers.clear();
-  for (const a of automations(root)) {
-    if (a.command && a.everyMinutes && enabled[a.id]) {
-      timers.set(a.id, setInterval(() => void runCommand(root, a), Math.max(a.everyMinutes, 1) * 60000));
-    }
-  }
-}
-
-export function stopSchedules() {
-  for (const t of timers.values()) clearInterval(t);
-}
-
 function rowsOf(view: string, ctx: Ctx): Row[] {
   const { root, pt } = ctx;
   const t = (en: string, br: string) => (pt ? br : en);
@@ -90,9 +50,12 @@ function rowsOf(view: string, ctx: Ctx): Row[] {
     rows.push(["h", "", t("AUTOMATIONS  (click to run)", "AUTOMAÇÕES  (clique para rodar)")]);
     for (const a of list) {
       rows.push(["i", `run:${a.id}`, `▸ ${a.name}  —  ${a.command ? "$ " + a.command : a.prompt}`]);
-      if (a.command && a.everyMinutes) rows.push(["a", `every:${a.id}`, `    ${box(!!on[a.id])} ${t("run every", "rodar a cada")} ${a.everyMinutes} min`]);
+      if (triggered(a)) rows.push(["a", `every:${a.id}`, `    ${box(!!on[a.id])} ${describe(a, pt)}`]);
     }
     if (!list.length) rows.push(["d", "", t("No automations yet.", "Nenhuma automação ainda.")]);
+    const hook = prefs().webhook;
+    rows.push(["h", "", ""], ["a", "webhook:toggle", `${box(!!hook?.enabled)} ${t("Webhook on", "Webhook em")} 127.0.0.1:${hook?.port || DEFAULT_PORT}  POST /run/<${t("name", "nome")}>`]);
+    if (hook?.enabled) rows.push(["a", "webhook:token", t("  Open the secret token file (Authorization: Bearer)", "  Abrir o arquivo do token secreto (Authorization: Bearer)")]);
     rows.push(["h", "", ""], ["a", "auto-edit:project", t("+ Edit this project's automations", "+ Editar as automações do projeto")]);
     rows.push(["a", "auto-edit:user", t("+ Edit my automations (all projects)", "+ Editar minhas automações (todos os projetos)")]);
   } else if (view === "artifacts") {
@@ -120,6 +83,22 @@ function rowsOf(view: string, ctx: Ctx): Row[] {
     rows.push(["a", "cfg:mcp", t("Edit mcp.json", "Editar mcp.json")], ["a", "cfg:hooks", t("Edit hooks.json", "Editar hooks.json")]);
     rows.push(["h", "", ""]);
     section("HOOKS", all.hooks, t("None yet: edit hooks.json below", "Nenhum ainda: edite o hooks.json abaixo"));
+    rows.push(["h", "", t("COMMANDS  (project commands that run shell need to be enabled)", "COMANDOS  (os do projeto que rodam shell precisam ser ligados)")]);
+    for (const c of all.commands) {
+      rows.push(["i", `toggle:${c.id}`, `${box(c.on)} /${c.name}  · ${where[c.where]}`]);
+      // The whole of what would run is on screen before it can be enabled.
+      if (c.where !== "user") for (const s of c.shell) for (const piece of visible(s).match(/.{1,70}/g) || []) rows.push(["d", "", `      $ ${piece}`]);
+    }
+    if (!all.commands.length) rows.push(["d", "", t("Put name.md files in ~/.openbuild/commands or .openbuild/commands", "Coloque arquivos nome.md em ~/.openbuild/commands ou .openbuild/commands")]);
+    rows.push(["h", "", ""]);
+    rows.push(["h", "", t("AGENTS  (click to chat with one, /agent off to leave)", "AGENTES  (clique para conversar com um, /agent off para sair)")]);
+    const agents = agentsOf(root);
+    for (const a of agents) {
+      rows.push(["a", `ui:agent:${a.name}`, `▸ ${a.name}  · ${where[a.where]}  —  ${a.description}`]);
+      rows.push(["d", "", `      ${a.model || t("chat model", "modelo do chat")} · ${a.tools ? a.tools.join(", ") || t("no tools", "sem ferramentas") : t("all tools", "todas as ferramentas")}${a.maxSteps ? ` · ${a.maxSteps} ${t("steps", "passos")}` : ""}`]);
+    }
+    if (!agents.length) rows.push(["d", "", t("Put name.md files in ~/.openbuild/agents or .openbuild/agents", "Coloque arquivos nome.md em ~/.openbuild/agents ou .openbuild/agents")]);
+    rows.push(["h", "", ""]);
     section("PLUGINS", all.plugins, t("A plugin is a folder in ~/.openbuild/plugins with skills/, mcp.json, hooks.json", "Plugin é uma pasta em ~/.openbuild/plugins com skills/, mcp.json, hooks.json"));
     section("SKILLS", all.skills, t("Put SKILL.md folders in ~/.openbuild/skills", "Coloque pastas com SKILL.md em ~/.openbuild/skills"));
   } else {
@@ -128,12 +107,15 @@ function rowsOf(view: string, ctx: Ctx): Row[] {
     rows.push(["a", "set:defaultMode", `${t("Mode on startup", "Modo ao abrir")}: ${p.defaultMode}`]);
     rows.push(["a", "set:maxSteps", `${t("Tool steps per answer", "Passos de ferramenta por resposta")}: ${p.maxSteps}`]);
     rows.push(["a", "set:suggest", `${box(p.suggest !== false)} ${t("AI suggestions while typing (sends code to the provider)", "Sugestões de IA ao digitar (envia código ao provedor)")}`]);
+    rows.push(["a", "set:format", `${box(!!p.format)} ${t("Format files the agent writes (installed formatters only)", "Formatar arquivos que o agente grava (só formatadores instalados)")}`]);
     rows.push(["a", "set:instructions", `${box(p.instructions)} ${t("Send AGENTS.md / CLAUDE.md to the agent", "Enviar AGENTS.md / CLAUDE.md ao agente")}`]);
+    rows.push(["a", "set:voice", `${t("Voice input (F9 in the chat)", "Entrada por voz (F9 no chat)")}: ${p.voice === "windows" ? t("Windows, local", "Windows, local") : p.voice === "provider" ? t("sends audio to the provider", "envia o áudio ao provedor") : t("off", "desligada")}`]);
     rows.push(["h", "", ""], ["h", "", t("WEB", "WEB")]);
     rows.push(["a", "ui:firecrawl", `Firecrawl: ${process.env.FIRECRAWL_URL || (ctx.hasKey("firecrawl") ? t("key saved", "chave salva") : t("click to paste a key", "clique para colar a chave"))}`]);
     rows.push(["d", "", `SearXNG: ${process.env.SEARXNG_URL || t("set SEARXNG_URL to use your own", "defina SEARXNG_URL para usar o seu")}`]);
     rows.push(["h", "", ""], ["h", "", t("CONFIG FILES", "ARQUIVOS DE CONFIGURAÇÃO")]);
     for (const [id, name] of [["providers", "providers.json"], ["lsp", "lsp-servers.json"], ["mcp", "mcp.json"], ["hooks", "hooks.json"]]) rows.push(["a", `cfg:${id}`, name]);
+    rows.push(["a", "cfg:myproviders", "~/.openbuild/providers.json"]);
   }
   return rows;
 }
@@ -150,12 +132,15 @@ export async function panel(view: string, action: string, ctx: Ctx, appRoot: str
   } else if (verb === "run") {
     const a = automations(root).find((x) => x.id === arg);
     if (a?.prompt) reply.prompt = a.prompt;
-    else if (a?.command) reply.open = await runCommand(root, a);
+    else if (a?.command) reply.open = await runCommand(root, a, artifactsDir(root));
   } else if (verb === "every") {
     const p = prefs();
     p.scheduled[arg] = !p.scheduled[arg];
     savePrefs(p);
-    schedule(root);
+    tick();
+  } else if (verb === "webhook") {
+    if (arg === "token") reply.open = tokenFile();
+    else toggleWebhook();
   } else if (verb === "auto-edit") {
     reply.open = arg === "project" ? ensure(path.join(local(root), "automations.json"), sample) : ensure(path.join(home(), "automations.json"), sample);
   } else if (verb === "file") reply.open = arg;
@@ -184,6 +169,7 @@ export async function panel(view: string, action: string, ctx: Ctx, appRoot: str
     }
   } else if (verb === "cfg") {
     if (arg === "mcp") reply.open = ensure(path.join(home(), "mcp.json"), { mcpServers: {} });
+    else if (arg === "myproviders") reply.open = ensure(path.join(home(), "providers.json"), { providers: [] });
     else if (arg === "hooks") reply.open = ensure(path.join(home(), "hooks.json"), { PreToolUse: [], PostToolUse: [] });
     else reply.open = path.join(appRoot, "config", arg === "lsp" ? "lsp-servers.json" : "providers.json");
   } else if (verb === "set") {
@@ -193,6 +179,8 @@ export async function panel(view: string, action: string, ctx: Ctx, appRoot: str
     if (arg === "sessionLimit") p.sessionLimit = nextStep(p.sessionLimit);
     if (arg === "suggest") p.suggest = p.suggest === false;
     if (arg === "instructions") p.instructions = !p.instructions;
+    if (arg === "format") p.format = !p.format;
+    if (arg === "voice") p.voice = p.voice === "windows" ? "provider" : p.voice === "provider" ? "off" : "windows";
     if (arg === "defaultMode") p.defaultMode = p.defaultMode === "ask" ? "auto" : p.defaultMode === "auto" ? "plan" : "ask";
     savePrefs(p);
   }

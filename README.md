@@ -128,6 +128,30 @@ In the finder, `Tab` or a prefix changes the source: `#` text, `@` symbols, `=` 
 
 Windows Terminal keeps some chords for itself. Hold `Shift` while dragging to select anywhere on screen with the terminal's own selection.
 
+### Your own keys
+
+`~/.openbuild/keybindings.json` moves shortcuts; `/keys` reads it again.
+
+```json
+{ "palette": "ctrl+o", "save": ["ctrl+s", "f2"], "close_tab": "" }
+```
+
+Actions: `quit`, `palette`, `commands`, `goto_line`, `find`, `find_next`, `search_project`, `symbols`, `references`, `problems`, `chat`, `save`, `toggle_agents`, `toggle_files`, `refresh`, `close_tab`, `next_tab`, `prev_tab`, `complete`, `hover`, `definition`, `toggle_comment`, `delete_line`, `undo`. A key is `ctrl+` or `alt+` a letter, `ctrl+shift+` a letter, `f1` to `f12`, or a special key with a modifier; `""` leaves the action without one. `Ctrl+Y`, `Ctrl+A`, `Ctrl+N`, `Ctrl+C`, `Esc` and typed characters cannot be bound.
+
+### Voice input
+
+Off by default. `/voice windows` uses the speech recognition built into Windows (the audio stays on this computer; `/voice windows pt-BR` picks an installed language). `/voice provider` records and sends the audio to the selected provider's `/audio/transcriptions` (`/voice provider <model>` picks the model). `F9` in the chat, or `/voice`, records and stops; `Esc` discards. A red indicator shows while the microphone is open. The text goes into the chat box and is never sent on its own. `/voice off` turns it off.
+
+### Your own themes
+
+`/theme` lists the built-in themes and every `~/.openbuild/themes/*.json`; `/theme name` picks one.
+
+```json
+{ "name": "Candy", "base": "midnight", "colors": { "bg": "#3a0030", "accent": "#00ffd0" } }
+```
+
+Colors left out come from `base`. Names: `bg`, `panel`, `border`, `text`, `muted`, `accent`, `mocida`, `ok`, `warn`, `err`, `banner_fg`, `banner_bg`, `hover`, `select`, `line`, `guide`, `gutter`, `keyword`, `string`, `comment`, `number`, `plain`, `function`, `type`.
+
 ## Agent
 
 `Shift+Tab` in the chat switches between **ask** (confirm changes), **auto** and **plan** (read only). `Esc` cancels. `@path` attaches a file.
@@ -151,6 +175,35 @@ Hooks, MCP servers and plugins that come from a project stay off until you turn 
 
 For web search, use `/firecrawl <key>`, `FIRECRAWL_URL` for a self-hosted Firecrawl, or `SEARXNG_URL`.
 
+## Headless API
+
+A small HTTP server to use the agent without the screen. It is off unless you start it, and stops
+with Ctrl+C. It runs the same agent, providers, keys and saved chats, for one folder.
+
+```powershell
+npx tsx tools/api.ts serve --workspace C:\path\to\project   # [--port 47822] [--provider ID] [--model NAME] [--lang pt]
+```
+
+In another terminal:
+
+```powershell
+npx tsx tools/api.ts send "explain src/main.mika"   # new chat, streams the answer (--chat ID, --plan, --detach)
+npx tsx tools/api.ts chats                          # also: show ID, follow [ID], stop ID
+npx tsx tools/api.ts approvals                      # then: approve ID, or deny ID
+```
+
+- It listens on `127.0.0.1` only and refuses other `Host` or `Origin` values.
+- Every run makes a new random token, kept with the address in `~/.openbuild/api.json` until the
+  server stops. The CLI reads it (or `OPENBUILD_API_URL` and `OPENBUILD_API_TOKEN`).
+- Nothing sent through the API is auto-approved: risky tools always ask, even if the project has
+  allow rules. An approval answers that one call. Providers that run their own tools (ACP,
+  agent-host) are refused.
+- Routes, all with `Authorization: Bearer <token>`: `GET /v1/status`, `GET /v1/chats`,
+  `GET /v1/chats/:id`, `POST /v1/prompt` and `POST /v1/chats/:id/prompt` (`{"text", "mode": "ask" | "plan"}`),
+  `POST /v1/chats/:id/stop`, `GET /v1/approvals`, `POST /v1/approvals/:id` (`{"approve": true}`),
+  `GET /v1/events[?chat=ID]` (server-sent events; `Last-Event-ID` replays).
+- Do not write to the same chat from the screen and the API at the same time: the last save wins.
+
 ## Usage and limits
 
 Open **Usage** (the tab, key `0`, `/usage` or a click on the meter). Click a limit to step through values, or type `/limit 750k`, `/limit session 200k` or `/limit off`. When a limit is reached the agent stops and says so.
@@ -168,3 +221,15 @@ assets/    logo, application icon, fonts
 ```
 
 Working on OpenBuild itself? See [AGENTS.md](AGENTS.md).
+
+## A git worktree per chat
+
+Off by default. `/worktree` gives the chat on screen its own worktree of the project, on a new branch `openbuild/<id>`, under `~/openbuild-worktrees`. The agent, `/undo`, approvals (with the project's rules) and the Git view then work there; the editor and the file tree stay on the project.
+
+- `/worktree list` shows them.
+- `/worktree merge` merges the branch back; `/worktree merge commit` first commits what is pending in the worktree. A conflict is aborted.
+- `/worktree remove` refuses while there are uncommitted files; `/worktree remove discard` deletes them. An unmerged branch is kept.
+
+## Extra repositories
+
+`/repo add <folder>` opens another repository to the agent for this project; `/repo remove <folder or name>` takes it away and `/repo list` shows them. The list is kept in `~/.openbuild/repos`, never in the project. The file tools, permission rules (also the deny and ask rules that folder has as a project) and `/undo` cover those folders; in the Git view `n` switches between repositories. Providers that run their own tools (ACP, agent-host) and the editor stay on the project.

@@ -9,9 +9,12 @@ import { addTokens, short, totalOf, type Tokens } from "./usage.js";
 export const ICONS = 12;
 export const COLORS = 8;
 
-type Message = { role: string; who: string; content: string; images: string; bot: string };
+export type Message = { role: string; who: string; content: string; images: string; bot: string };
 export type ThreadState = "" | "working" | "approval" | "done" | "error" | "stopped";
-type Thread = { id: string; title: string; bot: string; updated: number; messages: Message[]; state?: ThreadState;
+export type Thread = { id: string; title: string; bot: string; updated: number; messages: Message[]; state?: ThreadState;
+  pinned?: boolean;
+  /** The title was chosen by the user, and is not taken from the first prompt again. */
+  named?: boolean;
   /** Everything this conversation has spent, kept apart from its messages so summaries keep it. */
   usage?: Tokens; byBot?: Record<string, Tokens> };
 type Project = { id: string; path: string; name: string; icon: number; color: number; hidden?: boolean; threads: Thread[] };
@@ -58,6 +61,18 @@ export function remember(id: string, note: string) {
 }
 const notes = (id: string) => memoryOf(id).split("\n").filter((l) => l.startsWith("- ")).length;
 
+/** Reads, and with `write` changes, the conversations of a project. */
+export function editThreads<T>(workspace: string, use: (threads: Thread[]) => T, write = false) {
+  const projects = loadProjects();
+  const p = projects.find((x) => x.id === idOf(workspace));
+  const out = use(p?.threads ?? []);
+  if (p && write) saveProjects(projects);
+  return out;
+}
+
+/** Pinned first; the rest keep the order of last use. */
+const ordered = (threads: Thread[]) => [...threads].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
+
 /** Adds one message to a saved conversation, or starts it over with that message. */
 export function appendMessage(workspace: string, thread: string, message: { role: string; who: string; content: string; bot: string }, replace = false) {
   const projects = loadProjects();
@@ -68,7 +83,26 @@ export function appendMessage(workspace: string, thread: string, message: { role
   saveProjects(projects);
 }
 
-const amount = (t: Tokens) => `${t.estimated ? "~" : ""}${short(totalOf(t))}`;
+/** Takes the last user message saying `ask`, and what followed it, out of a conversation. */
+export function rewindMessages(workspace: string, thread: string, ask: string) {
+  const projects = loadProjects();
+  const t = projects.find((p) => p.id === idOf(workspace))?.threads.find((x) => x.id === thread);
+  const at = t?.messages.findLastIndex((m) => m.role === "user" && m.content === ask) ?? -1;
+  if (!t || at < 0) return [];
+  const removed = t.messages.splice(at);
+  saveProjects(projects);
+  return removed;
+}
+
+export function restoreMessages(workspace: string, thread: string, messages: Message[]) {
+  const projects = loadProjects();
+  const t = projects.find((p) => p.id === idOf(workspace))?.threads.find((x) => x.id === thread);
+  if (!t) return;
+  t.messages.push(...messages);
+  saveProjects(projects);
+}
+
+const amount = (t: Tokens) =>`${t.estimated ? "~" : ""}${short(totalOf(t))}`;
 
 /** A conversation's total, with each bot's share when more than one spoke. */
 function spent(t: Thread) {
@@ -129,6 +163,8 @@ const rows = (t: Thread) => t.messages.map((m) => [m.role, m.who, m.bot, m.image
 export type HubReply = {
   projects: string;
   threads: string;
+  /** Every saved conversation of the project, as "id¦title". */
+  chats: string;
   bots: string;
   open?: string;
   edit?: string;
@@ -215,8 +251,9 @@ export function hub(req: HubRequest): HubReply {
       if (p && !p.hidden && target && messages.length) {
         const title = (messages.find((m) => m.role === "user")?.content ?? "").replace(/\s+/g, " ").trim().slice(0, 48);
         const old = p.threads.find((t) => t.id === target);
-        const thread: Thread = { id: target, title: title || "…", bot: req.bot ?? "", updated: Date.now(), messages, state: old?.state, usage: old?.usage, byBot: old?.byBot };
-        p.threads = [thread, ...p.threads.filter((t) => t.id !== target)].slice(0, 50);
+        const thread: Thread = { id: target, title: (old?.named ? old.title : title) || "…", pinned: old?.pinned, named: old?.named, bot: req.bot ?? "", updated: Date.now(), messages, state: old?.state, usage: old?.usage, byBot: old?.byBot };
+        // Pinned conversations are never dropped to make room.
+        p.threads = [thread, ...p.threads.filter((t) => t.id !== target)].filter((t, i) => i < 50 || t.pinned);
         write = true;
       }
       break;
@@ -330,8 +367,9 @@ export function hub(req: HubRequest): HubReply {
     ...out,
     projects: shown.map((p) => row(p.id, p.name, p.path, p.icon, p.color, p.id === here ? 1 : 0, p.threads.length)).join("\n"),
     // A turn left "working" by a process that is gone was stopped.
-    threads: (shown.find((p) => p.id === here)?.threads ?? []).slice(0, 8)
-      .map((t) => row(t.id, t.bot, (t.state === "working" || t.state === "approval") && !req.live?.includes(t.id) ? "stopped" : t.state ?? "", t.usage ? amount(t.usage) : "", t.title)).join("\n"),
+    threads: ordered(shown.find((p) => p.id === here)?.threads ?? []).slice(0, 8)
+      .map((t) => row(t.id, t.bot, (t.state === "working" || t.state === "approval") && !req.live?.includes(t.id) ? "stopped" : t.state ?? "", t.usage ? amount(t.usage) : "", (t.pinned ? "★ " : "") + t.title)).join("\n"),
+    chats: ordered(shown.find((p) => p.id === here)?.threads ?? []).map((t) => row(t.id, (t.pinned ? "★ " : "") + t.title)).join("\n"),
     bots: bots.map((b) => row(b.id, b.name, b.sprite, b.color, b.hat, b.provider, b.model, b.job,
       b.effort ?? "", b.access ?? "", (b.tools ?? GROUPS).join(","), b.folder ?? "", notes(b.id))).join("\n"),
   };

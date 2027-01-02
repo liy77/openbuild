@@ -1,0 +1,117 @@
+// Voice input: the harness records and transcribes (tools/agent/voice.ts). The text only
+// goes into the chat box, for the user to read and send.
+import { proc_write_line, proc_alive, now_ms } from @std
+import jsonline from "./jsonline.mika"
+import chat_session from "./chat_session.mika"
+import providers from "./providers.mika"
+import field from "./field.mika"
+import i18n from "./i18n.mika"
+import util from "./util.mika"
+import { AppState } from "./state.mika"
+
+const IDLE: int = 0
+const STARTING: int = 1
+const RECORDING: int = 2
+const TRANSCRIBING: int = 3
+
+pub class State {
+    phase: int
+    since: int
+    /// "windows", or the name of the provider that receives the audio.
+    via: string
+    /// Text waiting for the chat box to be free.
+    held: string
+}
+
+pub func State voice_blank() {
+    return State { phase: IDLE, since: 0, via: "", held: "" }
+}
+
+pub func bool voice_busy(st: AppState) {
+    return st.ux.mic.phase != IDLE
+}
+
+func bool voice_write(mut st: AppState, action: string, value: string) {
+    h = st.harness.handle
+    if h < 0 || !proc_alive(h) {
+        st.message = i18n.t(st.pt, "The agent process is not running", "O agente não está rodando")
+        return false
+    }
+    mut provider = ""
+    if st.catalog.ids.len() > 0 { provider = st.catalog.ids[providers.clamp_index(st.provider_sel, st.catalog.ids.len())] }
+    return proc_write_line(h, "{\"cmd\":\"voice\",\"action\":\"" + action + "\",\"value\":\"" + jsonline.escape(value)
+        + "\",\"provider\":\"" + jsonline.escape(provider) + "\",\"lang\":\"" + (st.pt ? "pt" : "en") + "\"}")
+}
+
+/// F9: starts recording, or stops and transcribes.
+pub func void voice_toggle(mut st: AppState) {
+    if st.ux.mic.phase == IDLE {
+        // Never while a key is being typed: the text would land in it.
+        if st.key_capture { return }
+        if voice_write(st, "start", "") {
+            st.ux.mic.phase = STARTING
+            st.ux.mic.since = now_ms()
+        }
+    } else if st.ux.mic.phase != TRANSCRIBING {
+        _ = voice_write(st, "stop", "")
+    }
+}
+
+pub func void voice_cancel(mut st: AppState) {
+    _ = voice_write(st, "cancel", "")
+    st.ux.mic.phase = IDLE
+    st.ux.mic.held = ""
+    st.message = i18n.t(st.pt, "Recording discarded", "Gravação descartada")
+}
+
+/// `/voice` records or stops; `/voice off|windows|provider` picks the mode.
+pub func bool voice_command(mut st: AppState, text: string) {
+    if text == "/voice" {
+        voice_toggle(st)
+        return true
+    }
+    if !text.starts_with("/voice ") { return false }
+    _ = voice_write(st, "mode", text.slice(7, text.byte_len()).trim())
+    return true
+}
+
+/// The indicator shown while the microphone or the transcription is busy, or "".
+pub func string voice_label(st: AppState) {
+    v = st.ux.mic
+    if v.phase == IDLE { return "" }
+    if v.phase == STARTING { return i18n.t(st.pt, " starting microphone… ", " abrindo o microfone… ") }
+    if v.phase == TRANSCRIBING { return i18n.t(st.pt, " transcribing… Esc discards ", " transcrevendo… Esc descarta ") }
+    seconds = (now_ms() - v.since) / 1000
+    clock = "${seconds / 60}:" + (seconds % 60 < 10 ? "0" : "") + "${seconds % 60}"
+    // Where the audio goes is part of the indicator.
+    to = v.via == "windows" ? i18n.t(st.pt, "local", "local") : "→ " + v.via
+    return " ● REC " + clock + " " + to + i18n.t(st.pt, " · F9 stops · Esc discards ", " · F9 para · Esc descarta ")
+}
+
+/// Applies what the harness said and puts the text in the chat box, without sending it.
+pub func void voice_tick(mut st: AppState) {
+    incoming = st.harness.voice_lines
+    st.harness.voice_lines = []
+    for line in incoming {
+        state = chat_session.parse_json_string(line, "state")
+        if state == "recording" {
+            st.ux.mic.phase = RECORDING
+            st.ux.mic.since = now_ms()
+            st.ux.mic.via = chat_session.parse_json_string(line, "via")
+        } else if state == "transcribing" {
+            st.ux.mic.phase = TRANSCRIBING
+        } else if state == "idle" {
+            st.ux.mic.phase = IDLE
+            text = chat_session.parse_json_string(line, "text")
+            if text != "" { st.ux.mic.held = text }
+            note = chat_session.parse_json_string(line, "note")
+            if note != "" { st.message = note }
+        }
+    }
+    if st.ux.mic.held == "" || st.key_capture { return }
+    mut piece = st.ux.mic.held
+    st.ux.mic.held = ""
+    st.chat.all = false
+    if st.chat.cursor > 0 && st.chat.text.byte_at(st.chat.cursor - 1) != 32 { piece = " " + piece }
+    field.insert(st.chat, piece)
+}

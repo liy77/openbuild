@@ -41,10 +41,11 @@ export async function suggest(r: SuggestRequest): Promise<string> {
   const base = r.baseUrl.replace(/\/$/, "");
   const response = await fetch(anthropic ? `${base}/messages` : `${base}/chat/completions`, {
     method: "POST",
+    redirect: "error",
     signal: AbortSignal.any([r.signal, AbortSignal.timeout(15000)]),
     headers: {
       "content-type": "application/json",
-      ...(anthropic ? { "x-api-key": r.apiKey, "anthropic-version": "2023-06-01" } : { authorization: `Bearer ${r.apiKey}` }),
+      ...(anthropic ? { "x-api-key": r.apiKey, "anthropic-version": "2023-06-01" } : r.apiKey ? { authorization: `Bearer ${r.apiKey}` } : {}),
     },
     body: JSON.stringify(
       anthropic

@@ -29,6 +29,7 @@ import chat_session from "./chat_session.mika"
 import chat from "./chat.mika"
 import field from "./field.mika"
 import overlay from "./overlay.mika"
+import worktrees from "./worktrees.mika"
 import finder from "./finder.mika"
 import gallery from "./media.mika"
 import panel from "./panel.mika"
@@ -42,7 +43,17 @@ import hub from "./hub.mika"
 import hubstate from "./hubstate.mika"
 import space from "./space.mika"
 import theme from "./theme.mika"
+import keymap from "./keymap.mika"
+import userthemes from "./userthemes.mika"
+import slash from "./commands.mika"
+import { automations_tick } from "./automations.mika"
 import highlight from "./highlight.mika"
+import checkpoints from "./checkpoints.mika"
+import sessions from "./sessions.mika"
+import gitui from "./gitui.mika"
+import repos from "./repos.mika"
+import modelcat from "./modelcat.mika"
+import voice from "./voice.mika"
 
 const MOUSE: int = 33554432
 const SHIFT: int = 2097152
@@ -77,7 +88,13 @@ func void set_view(mut st: AppState, view: int) {
     st.view = view
     st.palette_open = false
     st.diff = []
-    if view == VIEW_GIT { data.refresh_git(st) }
+    gitui.reset(st)
+    // Outside the Git view, branch and marks are the project's again.
+    if view != VIEW_GIT && st.ux.git.repo != "" {
+        st.ux.git.repo = ""
+        data.refresh_git(st)
+    }
+    if view == VIEW_GIT { data.refresh_git(st); st.focus_pane = PANE_EDITOR; _ = repos.request(st, "list", "") }
     if view == VIEW_CONNECTIONS { data.refresh_connections(st) }
     name = render.panel_name(view)
     if view == VIEW_AGENT_CHAT || view == VIEW_SEARCH || name != "" { st.focus_pane = PANE_EDITOR }
@@ -153,10 +170,29 @@ func void set_language(mut st: AppState, pt: bool) {
 
 /// Aplica e guarda um tema.
 func void set_theme(mut st: AppState, chosen: int) {
-    st.ux.picked = ((chosen % theme.THEMES) + theme.THEMES) % theme.THEMES
-    theme.use_theme(st.ux.picked)
+    total = userthemes.count(st.ux.themes)
+    st.ux.picked = ((chosen % total) + total) % total
+    userthemes.apply(st.ux.themes, st.ux.picked)
     save_prefs(st)
-    st.message = i18n.t(st.pt, "Theme: ", "Tema: ") + theme.name(st.ux.picked)
+    st.message = i18n.t(st.pt, "Theme: ", "Tema: ") + userthemes.name(st.ux.themes, st.ux.picked)
+}
+
+/// Reads ~/.openbuild/themes again, so an edited file applies without restarting.
+func void load_themes(mut st: AppState) {
+    current = userthemes.id(st.ux.themes, st.ux.picked)
+    st.ux.themes = userthemes.load(platform.home(), platform.sep())
+    st.ux.picked = max(userthemes.find(st.ux.themes, current), 0)
+    userthemes.apply(st.ux.themes, st.ux.picked)
+    st.ux.painted = -1
+}
+
+/// Reads ~/.openbuild/keybindings.json and says what it took from it.
+func void load_keys(mut st: AppState, say: bool) {
+    st.ux.keys = keymap.load(platform.home(), platform.sep())
+    mut bad = ""
+    for entry in st.ux.keys.bad { bad = bad == "" ? entry : bad + ", " + entry }
+    if bad != "" { st.message = i18n.t(st.pt, "keybindings.json, not accepted: ", "keybindings.json, não aceitos: ") + bad }
+    else if say { st.message = i18n.t(st.pt, "Keybindings reloaded: ", "Atalhos recarregados: ") + "${st.ux.keys.count}" }
 }
 
 /// Nas configurações, o tema sob a seleção ou o ponteiro aparece antes de escolhido.
@@ -169,16 +205,17 @@ func void preview_theme(mut st: AppState, lay: layout.Layout) {
         if st.hover_col > lay.left && st.hover_col < lay.right_x && i >= 0 && i < lay.rows { at = st.ux.row_scroll + i }
         if at >= 0 && at < rows.len() {
             parts = util.split_tabs(rows[at])
-            if parts[0] == "t" { shown = max(theme.find(parts[1].slice(6, parts[1].byte_len())), 0) }
+            if parts[0] == "t" { shown = max(userthemes.find(st.ux.themes, parts[1].slice(6, parts[1].byte_len())), 0) }
         }
     }
     if shown != theme.active() {
-        theme.use_theme(shown)
+        userthemes.apply(st.ux.themes, shown)
     }
 }
 
 /// Abre as configurações com o tema atual selecionado.
 func void open_themes(mut st: AppState) {
+    load_themes(st)
     set_view(st, VIEW_SETTINGS)
     st.ux.row_sel = st.ux.picked + 1
 }
@@ -306,6 +343,7 @@ func void remove_thread(mut st: AppState, id: string) {
     if hub.confirm(st, "thread:" + id, i18n.t(st.pt, "Again to delete this chat", "De novo para apagar a conversa")) {
         hub.request(st, "delthread", id, "", "")
         if st.ux.hub.thread == id { new_chat(st) }
+        st.message = i18n.t(st.pt, "Chat deleted", "Conversa apagada")
     }
 }
 
@@ -322,6 +360,18 @@ func bool panel_key(mut st: AppState, key: int) {
         return true
     }
     if row.kind == "thread" && removing { remove_thread(st, st.ux.hub.threads[row.index].id); return true }
+    if row.kind == "thread" && (key == 112 || key == 114) {
+        t = st.ux.hub.threads[row.index]
+        // p pins; r opens the chat with /rename ready.
+        if key == 112 { sessions.pin_chat(st, t.id) }
+        else {
+            hub.request(st, "thread", t.id, "", "")
+            set_view(st, VIEW_AGENT_CHAT)
+            st.focus_pane = PANE_EDITOR
+            sessions.offer_rename(st, t.title)
+        }
+        return true
+    }
     if row.kind == "bot" && (key == 101 || removing) { hub.open_studio(st, st.ux.hub.bots[row.index].id); return true }
     return false
 }
@@ -340,6 +390,14 @@ func void apply_hub(mut st: AppState) {
     }
     hub.take_thread(st)
     data.sync_run(st)
+    if st.harness.hub_resend != "" {
+        st.messages.push(chat.Message { role: "user", who: i18n.t(st.pt, "You", "Você"), text: st.harness.hub_resend, images: st.harness.hub_images, bot: "" })
+        st.harness.hub_resend = ""
+        st.harness.hub_images = ""
+        hub.save(st)
+        send(st, chat.history(st.messages), false)
+        data.sync_run(st)
+    }
     path = st.harness.hub_open
     st.harness.hub_open = ""
     if path != "" { switch_project(st, path) }
@@ -375,8 +433,17 @@ func void studio_key(mut st: AppState, key: int) {
 
 func bool slash_command(mut st: AppState, text: string) {
     if !util.starts_with(text, "/") { return false }
+    if checkpoints.command(st, text) { return true }
+    if repos.command(st, text) { return true }
+    if worktrees.worktree_command(st, text) { return true }
+    if voice.voice_command(st, text) { return true }
+    if sessions.session_command(st, text) {
+        if text.starts_with("/find") { show_match(st) }
+        return true
+    }
     if text == "/clear" || text == "/new" { new_chat(st) }
     else if text == "/model" { cycle_model(st) }
+    else if text == "/models" { modelcat.request(st) }
     else if text == "/provider" { cycle_provider(st) }
     else if text == "/login" { start_login(st) }
     else if text == "/key" { start_key_capture(st) }
@@ -393,23 +460,76 @@ func bool slash_command(mut st: AppState, text: string) {
     }
     else if text == "/compact" { compact(st) }
     else if text == "/theme" { open_themes(st) }
+    else if text == "/keys" { load_keys(st, true) }
     else if util.starts_with(text, "/theme ") {
-        wanted = theme.find(text.slice(7, text.byte_len()).trim())
+        load_themes(st)
+        wanted = userthemes.find(st.ux.themes, text.slice(7, text.byte_len()).trim())
         if wanted >= 0 { set_theme(st, wanted) }
         else { open_themes(st) }
     }
     else if text == "/project" { hub.open_studio(st, "add") }
     else if text == "/bot" { cycle_bot(st) }
+    else if text == "/agent" { set_view(st, VIEW_EXTENSIONS) }
+    else if text == "/agent off" { pick_agent(st, "") }
+    else if util.starts_with(text, "/agent ") { slash.slash_agent(st, text.slice(7, text.byte_len()).trim()) }
     else if text == "/newbot" { hub.request(st, "botnew", "", "", "") }
     else if text == "/resume" { resume(st) }
+    else if text == "/chats" { open_palette(st, "> chat: ") }
+    else if text == "/delete" {
+        if st.ux.hub.thread == "" { new_chat(st) }
+        else { remove_thread(st, st.ux.hub.thread) }
+        // The second request is the same command again.
+        if st.ux.hub.armed != "" { field.insert(st.chat, "/delete") }
+    }
     else if text == "/stop" { if st.thinking { cancel_agent(st) } }
     else if text == "/room" || util.starts_with(text, "/room ") { open_room(st, text.slice(5, text.byte_len())) }
     else if util.starts_with(text, "/firecrawl ") {
         chat_session.request_set_key(st.harness, "firecrawl", text.slice(11, text.byte_len()).trim())
         st.message = i18n.t(st.pt, "Firecrawl key saved", "Chave do Firecrawl salva")
     }
-    else { st.message = i18n.t(st.pt, "Commands: ", "Comandos: ") + "/new /resume /stop /room /theme /project /bot /newbot /compact /usage /limit 750k /plan /ask /auto /paste /model /provider /login /key /lang" }
+    else { slash.slash_run(st, text) }
     return true
+}
+
+/// Scrolls the chat to what /find asked for.
+func void show_match(mut st: AppState) {
+    if !sessions.searching(st) { return }
+    set_view(st, VIEW_AGENT_CHAT)
+    st.focus_pane = PANE_EDITOR
+    lay = layout.of(st.ux.screen_w, st.ux.screen_h, st.left_collapsed, st.right_collapsed, st.ux.left_w, st.ux.right_w)
+    sessions.show_hit(st, render.transcript(st, lay.center - 2), max(lay.rows - 4, 1))
+}
+
+/// Chats with a custom agent, each in its own conversation; "" is the plain agent again.
+func void pick_agent(mut st: AppState, name: string) {
+    if !hub.select_bot(st, name == "" ? "" : "agent:" + name) { return }
+    set_view(st, VIEW_AGENT_CHAT)
+    st.focus_pane = PANE_EDITOR
+    st.message = name == "" ? i18n.t(st.pt, "Back to the plain agent", "De volta ao agente comum") : i18n.t(st.pt, "Agent: ", "Agente: ") + name
+}
+
+/// Sends what a custom command expanded to; a blocked one leads to where it is enabled.
+func void run_command(mut st: AppState) {
+    prompt = slash.slash_take(st)
+    if st.ux.cmds.agent != "" {
+        name = st.ux.cmds.agent
+        st.ux.cmds.agent = ""
+        pick_agent(st, name)
+    }
+    if prompt == "" {
+        // Nothing was sent: what was typed comes back.
+        if st.ux.cmds.blocked != 0 && st.chat.text == "" { field.insert(st.chat, st.ux.cmds.typed) }
+        if st.ux.cmds.blocked == 2 { set_view(st, VIEW_EXTENSIONS) }
+        st.ux.cmds.blocked = 0
+        return
+    }
+    if st.thinking { return }
+    set_view(st, VIEW_AGENT_CHAT)
+    st.chat_scroll = 0
+    st.messages.push(chat.Message { role: "user", who: i18n.t(st.pt, "You", "Você"), text: prompt, images: "", bot: "" })
+    hub.save(st)
+    send(st, chat.history(st.messages), false)
+    data.sync_run(st)
 }
 
 /// A conversation between bots: `/room` takes all of them, `/room rivet brasa 6` picks and limits turns.
@@ -543,6 +663,8 @@ func void submit_chat(mut st: AppState) {
     st.ux.media.attach = []
     st.ux.media.thumb = []
     if text == "" { text = i18n.t(st.pt, "Look at the image.", "Veja a imagem.") }
+    // An edited prompt is sent when the harness has rewound the conversation.
+    if sessions.submit_edit(st, text) { return }
     st.messages.push(chat.Message { role: "user", who: i18n.t(st.pt, "You", "Você"), text: text, images: images, bot: "" })
     hub.save(st)
     send(st, chat.history(st.messages), false)
@@ -565,6 +687,11 @@ func Vec<string> commands(pt: bool) {
 }
 
 func void find_again(mut st: AppState) {
+    if st.view == VIEW_AGENT_CHAT {
+        _ = sessions.session_command(st, "/find")
+        show_match(st)
+        return
+    }
     if ed.find_next(st.editor, st.ux.find) { reveal_editor(st) }
     else { st.message = i18n.t(st.pt, "Not found: ", "Não encontrado: ") + st.ux.find }
 }
@@ -575,7 +702,11 @@ func void filter_palette(mut st: AppState) {
 
 func void open_palette(mut st: AppState, prefix: string) {
     lsp_session.close_completion(st.lsp)
-    finder.open(st, commands(st.pt), prefix)
+    mut all = commands(st.pt)
+    for entry in slash.slash_entries(st) { all.push(entry) }
+    for entry in sessions.session_entries(st) { all.push(entry) }
+    finder.open(st, all, prefix)
+    slash.slash_list(st)
 }
 
 func void run_palette(mut st: AppState, index: int) {
@@ -607,6 +738,22 @@ func void run_palette(mut st: AppState, index: int) {
     st.palette_open = false
     if !util.starts_with(typed, ">") {
         _ = data.open_path(st, st.workspace + platform.sep() + choice)
+        return
+    }
+    saved = sessions.session_chosen(choice)
+    if saved != "" {
+        hub.request(st, "thread", saved, "", "")
+        set_view(st, VIEW_AGENT_CHAT)
+        st.focus_pane = PANE_EDITOR
+        return
+    }
+    custom = slash.slash_chosen(choice)
+    if custom != "" {
+        // Left in the chat box, so arguments can be added before Enter.
+        set_view(st, VIEW_AGENT_CHAT)
+        st.focus_pane = PANE_EDITOR
+        field.clear(st.chat)
+        field.insert(st.chat, "/" + custom + " ")
         return
     }
     at = util.index_of(commands(st.pt), choice)
@@ -660,8 +807,9 @@ func void activate_row(mut st: AppState, at: int) {
     if parts[0] != "i" && parts[0] != "a" && parts[0] != "t" { return }
     st.ux.row_sel = at
     id = parts[1]
-    if parts[0] == "t" { set_theme(st, max(theme.find(id.slice(6, id.byte_len())), 0)) }
+    if parts[0] == "t" { set_theme(st, max(userthemes.find(st.ux.themes, id.slice(6, id.byte_len())), 0)) }
     else if util.starts_with(id, "view:") { view_file(st, id.slice(5, id.byte_len()), artifact_files(st)) }
+    else if id.starts_with("ui:agent:") { pick_agent(st, id.slice(9, id.byte_len())) }
     else if id == "ui:lang" { set_language(st, !st.pt) }
     else if id == "ui:icons" { cycle_icons(st) }
     else if id == "ui:provider" { cycle_provider(st) }
@@ -692,6 +840,9 @@ func void apply_panel(mut st: AppState) {
         st.focus_pane = PANE_EDITOR
         _ = data.open_path(st, path)
         st.dirty_refresh = true
+    } else if prompt.trim().starts_with("/") {
+        // A project's automations must not change modes, keys or what the agent can reach.
+        st.message = i18n.t(st.pt, "An automation cannot run slash commands: type it yourself", "Uma automação não pode rodar comandos com /: digite você mesmo")
     } else if prompt != "" {
         set_view(st, VIEW_AGENT_CHAT)
         field.clear(st.chat)
@@ -740,6 +891,13 @@ func void click_center(mut st: AppState, lay: layout.Layout, i: int, col: int) {
             else {
                 lines = render.transcript(st, lay.center - 2)
                 at = util.bound(lines.len() - (lay.rows - 4) - st.chat_scroll, 0, 100000) + i - 1
+                // A click on your own message offers to edit it.
+                if i > 0 && at < lines.len() && lines[at].head && lines[at].mine && util.find_sub(lines[at].text, " #") >= 0 {
+                    number = util.to_int(lines[at].text.slice(util.find_sub(lines[at].text, " #") + 2, lines[at].text.byte_len()))
+                    field.clear(st.chat)
+                    field.insert(st.chat, "/edit ${number}")
+                    st.message = i18n.t(st.pt, "Enter edits #${number} · or type /fork ${number}", "Enter edita #${number} · ou digite /fork ${number}")
+                }
                 if i > 0 && at < lines.len() && lines[at].image != "" {
                     mut one: Vec<string> = []
                     one.push(lines[at].image)
@@ -769,8 +927,8 @@ func void click_center(mut st: AppState, lay: layout.Layout, i: int, col: int) {
     if st.view == VIEW_GIT {
         if st.diff.len() > 0 {
             if i == 0 && st.diff_scroll == 0 { st.diff = [] }
-        } else if i > 0 && i - 1 < st.git_status.len() {
-            data.show_diff(st, st.git_status[i - 1])
+        } else {
+            gitui.click(st, i, col - lay.center_x)
         }
         return
     }
@@ -955,7 +1113,7 @@ func void show_hover(mut st: AppState) {
 }
 
 func void save_prefs(st: AppState) {
-    settings.save(st.pt, st.icons_mode, st.ux.left_w, st.ux.right_w, st.ux.picked)
+    settings.save(st.pt, st.icons_mode, st.ux.left_w, st.ux.right_w, userthemes.id(st.ux.themes, st.ux.picked))
 }
 
 /// Põe a borda do painel na coluna do mouse; estreito demais, recolhe.
@@ -1442,11 +1600,18 @@ func void cycle_tab(mut st: AppState, delta: int) {
     _ = data.open_path(st, st.tabs[(at + delta + n) % n])
 }
 
-func void handle_key(mut st: AppState, key: int) {
+func void handle_key(mut st: AppState, pressed: int) {
     st.ux.popup = []
     st.ux.point_pending = false
+    // The user's bindings become the default codes; approval keys pass through untouched.
+    key = keymap.translate(st.ux.keys, pressed)
+    if key == keymap.UNBOUND { return }
     if key == 17 { request_quit(st); return }
     if st.palette_open { palette_key(st, key); return }
+    if st.view == VIEW_GIT && st.focus_pane == PANE_EDITOR && gitui.key(st, key, char_for(key)) { return }
+    // F9 records or stops in the chat; Esc discards a recording wherever you are.
+    if key == F1 + 8 && (st.view == VIEW_AGENT_CHAT || voice.voice_busy(st)) { voice.voice_toggle(st); return }
+    if key == Key::escape() && voice.voice_busy(st) { voice.voice_cancel(st); return }
     // Atalhos globais (abaixo de Ctrl+Z) seguem valendo com o estúdio aberto.
     if st.ux.hub.studio != "" && (key > 26 || key == 22 || key == 1 || key == 23 || key == Key::enter() || key == Key::escape() || key == Key::tab() || key == 8) { studio_key(st, key); return }
     if st.focus_pane == PANE_AGENTS && !st.left_collapsed && panel_key(st, key) { return }
@@ -1496,6 +1661,8 @@ func void handle_key(mut st: AppState, key: int) {
         if st.lsp.completion_open { lsp_session.close_completion(st.lsp) }
         else if st.ux.ghost != "" { drop_ghost(st) }
         else if st.thinking && st.view == VIEW_AGENT_CHAT { cancel_agent(st) }
+        else if st.view == VIEW_AGENT_CHAT && sessions.editing_prompt(st) { sessions.cancel_edit(st) }
+        else if st.view == VIEW_AGENT_CHAT && sessions.searching(st) { st.ux.sess.query = ""; st.chat_scroll = 0; st.message = "" }
         else if st.diff.len() > 0 { st.diff = [] }
         else if st.view != VIEW_WORKSPACE { set_view(st, VIEW_WORKSPACE); st.key_capture = false }
         else if st.focus_pane == PANE_EDITOR { st.focus_pane = PANE_FILES }
@@ -1554,8 +1721,8 @@ func void loading(term: Terminal, mut st: AppState, step: string, progress: int)
     motion.splash(term, st.ux.scene, st.ux.boot_at, st.pt, step, progress)
 }
 
-func void start_theme(term: Terminal, chosen: int) {
-    theme.use_theme(chosen)
+func void start_theme(term: Terminal, mine: Vec<userthemes.UserTheme>, chosen: int) {
+    userthemes.apply(mine, chosen)
     theme.paint_terminal(term)
 }
 
@@ -1589,6 +1756,8 @@ func main() {
         ws = is_dir(candidate) ? candidate : home
     }
     prefs = settings.load()
+    mine = userthemes.load(platform.home(), platform.sep())
+    chosen = max(userthemes.find(mine, prefs.chosen), 0)
     mut st = AppState {
         pt: prefs.pt,
         icons_mode: prefs.icons,
@@ -1689,18 +1858,26 @@ func main() {
             peek: highlight.fresh(),
             recent: none(),
             hub: hubstate.blank(),
+            cmds: slash.slash_blank(),
+            git: gitui.blank(),
+            sess: sessions.sessions_blank(),
+            wt: worktrees.worktrees_blank(),
+            mic: voice.voice_blank(),
             boot: 0,
             boot_at: now_ms(),
             done_at: 0,
             scene: (now_ms() / 1000) % space.SCENES,
-            picked: prefs.picked,
+            picked: chosen,
+            themes: mine,
+            keys: keymap.blank(),
             painted: -1,
         },
     }
     _ = term.alternate_screen()
     // Fora do `main`: no backend dinâmico, os campos `theme` e `hub` do estado
     // escondem os módulos de mesmo nome aqui dentro.
-    start_theme(term, prefs.picked)
+    start_theme(term, st.ux.themes, st.ux.picked)
+    load_keys(st, false)
     _ = term.clear()
     // Um quadro por etapa real; a abertura não espera a animação.
     loading(term, st, i18n.t(st.pt, "reading files", "lendo arquivos"), 10)
@@ -1714,6 +1891,7 @@ func main() {
     chat_session.request_status(st.harness)
     chat_session.panel(st.harness, "startup", "", ws)
     open_hub(st)
+    slash.slash_list(st)
     st.ux.boot = st.harness.ready ? 70 : 100
     st.ux.done_at = now_ms()
     _ = term.enable_mouse()
@@ -1732,7 +1910,13 @@ func main() {
         }
         if st.harness.hub_ready { apply_hub(st) }
         data.harness_tick(st)
+        modelcat.tick(st)
+        voice.voice_tick(st)
         if st.harness.ghost_ready { show_ghost(st) }
+        run_command(st)
+        automations_tick(st)
+        if worktrees.take_worktrees(st) { data.refresh_git(st) }
+        if gitui.take(st) { data.refresh_git(st) }
         data.lsp_maybe_sync(st)
         lay = layout.of(term.width(), term.height(), st.left_collapsed, st.right_collapsed, st.ux.left_w, st.ux.right_w)
         st.ux.screen_w = term.width()
@@ -1754,6 +1938,7 @@ func main() {
         if st.lsp.pending || st.ux.grep_pending { wait = 120 }
         else if st.ux.ghost_pending { wait = 500 }
         if st.harness.ghost_waiting { wait = 80 }
+        if voice.voice_busy(st) { wait = min(wait, 150) }
         if st.ux.boot < 100 { wait = 60 }
         mut key = queued
         queued = -8

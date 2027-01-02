@@ -2,10 +2,13 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { autoFormat } from "./format.js";
+import { browserTarget } from "./browser.js";
+import { locate } from "./repos.js";
 
 /** "edits" writes files without asking, and still asks for the rest. */
 export type Mode = "plan" | "ask" | "edits" | "auto";
-export type ToolSpec = { name: string; description: string; parameters: Record<string, unknown>; risky?: boolean };
+export type ToolSpec = { name: string; description: string; parameters: Record<string, unknown>; risky?: boolean; /** PNG (base64) left by the last call, for models that see. */ image?: () => string | undefined };
 export type ToolContext = { root: string; firecrawlKey: string; signal: AbortSignal };
 
 const str = (description: string) => ({ type: "string", description });
@@ -14,8 +17,8 @@ const obj = (properties: Record<string, unknown>, required: string[]) => ({ type
 export const TOOLS: ToolSpec[] = [
   { name: "read_file", description: "Read a text file of the workspace, with line numbers.", parameters: obj({ path: str("Path relative to the workspace"), offset: { type: "integer" }, limit: { type: "integer" } }, ["path"]) },
   { name: "list_dir", description: "List a directory of the workspace.", parameters: obj({ path: str("Directory, '.' for the root") }, ["path"]) },
-  { name: "glob", description: "Find files by glob pattern (ripgrep syntax).", parameters: obj({ pattern: str("e.g. **/*.mika") }, ["pattern"]) },
-  { name: "grep", description: "Search file contents with a regular expression (ripgrep).", parameters: obj({ pattern: str("Regex"), glob: str("Optional file filter") }, ["pattern"]) },
+  { name: "glob", description: "Find files by glob pattern (ripgrep syntax).", parameters: obj({ pattern: str("e.g. **/*.mika"), path: str("Folder to search; default is the workspace") }, ["pattern"]) },
+  { name: "grep", description: "Search file contents with a regular expression (ripgrep).", parameters: obj({ pattern: str("Regex"), glob: str("Optional file filter"), path: str("Folder to search; default is the workspace") }, ["pattern"]) },
   { name: "edit_file", description: "Replace one exact, unique piece of text in a file. Read the file first.", parameters: obj({ path: str("File"), old_text: str("Exact existing text"), new_text: str("Replacement") }, ["path", "old_text", "new_text"]), risky: true },
   { name: "write_file", description: "Create or overwrite a file.", parameters: obj({ path: str("File"), content: str("Full content") }, ["path", "content"]), risky: true },
   { name: "run_command", description: process.platform === "win32" ? "Run a PowerShell command in the workspace." : "Run a shell command in the workspace.", parameters: obj({ command: str("Command line") }, ["command"]), risky: true },
@@ -28,6 +31,7 @@ const GROUP: Record<string, string> = {
   read_file: "read", list_dir: "read", glob: "read", grep: "read",
   edit_file: "write", write_file: "write", create_artifact: "write",
   run_command: "shell", web_search: "web", web_fetch: "web",
+  browser_open: "web", browser_read: "web", browser_click: "web", browser_type: "web", browser_screenshot: "web",
 };
 /** The permission group of a tool; what extensions bring is "ext". */
 export const groupOf = (name: string) => GROUP[name] ?? "ext";
@@ -72,18 +76,25 @@ export function toolsFor(mode: Mode) {
 }
 
 export function describe(name: string, input: Record<string, unknown>) {
-  const main = input.command ?? input.path ?? input.pattern ?? input.query ?? input.url ?? "";
+  const main = input.command ?? (name === "grep" || name === "glob" ? input.pattern : input.path) ?? input.pattern ?? input.query ?? input.url ?? (name === "task" ? `${input.agent}: ${input.description}` : name === "code" ? input.description ?? "" : "");
+  if (name === "browser_click") return `${name} ${browserTarget(input.ref)}`.slice(0, 200);
+  if (name === "browser_type") return `${name} "${String(input.text).replace(/\s+/g, " ").slice(0, 60)}"${input.submit ? " + Enter" : ""} into ${browserTarget(input.ref)}`.slice(0, 240);
   return `${name} ${String(main).replace(/\s+/g, " ")}`.slice(0, 160);
 }
 
 const clip = (s: string, n = 30000) => (s.length <= n ? s : s.slice(0, n) + `\n… (${s.length - n} more characters)`);
 
-/** Nada sai do workspace. */
+/** Nothing leaves the workspace and the extra folders the user added. */
 function inside(root: string, p: unknown) {
-  const full = path.resolve(root, String(p ?? "."));
-  const rel = path.relative(root, full);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error("path is outside the workspace");
-  return full;
+  const found = locate(root, p);
+  if (!found) throw new Error("path is outside the workspace");
+  return found.full;
+}
+
+/** The folder a search starts in, and a header when it is not the workspace. */
+function searched(root: string, p: unknown): [string, string] {
+  const dir = p ? inside(root, p) : root;
+  return [dir, path.relative(root, dir) ? `(paths relative to ${dir})\n` : ""];
 }
 
 function run(cmd: string, args: string[], cwd: string, signal: AbortSignal, timeout = 120000) {
@@ -161,11 +172,17 @@ export async function execute(name: string, input: Record<string, any>, ctx: Too
     const dir = inside(root, input.path);
     return readdirSync(dir).map((n) => (statSync(path.join(dir, n)).isDirectory() ? n + "/" : n)).join("\n") || "(empty)";
   }
-  if (name === "glob") return clip(await run("rg", ["--files", "-g", String(input.pattern)], root, signal)) || "no files";
+  if (name === "glob") {
+    const [dir, head] = searched(root, input.path);
+    const out = await run("rg", ["--files", "-g", String(input.pattern)], dir, signal);
+    return out ? clip(head + out) : "no files";
+  }
   if (name === "grep") {
     const args = ["--line-number", "--no-heading", "--max-count", "50"];
     if (input.glob) args.push("-g", String(input.glob));
-    return clip(await run("rg", [...args, "-e", String(input.pattern), "."], root, signal)) || "no matches";
+    const [dir, head] = searched(root, input.path);
+    const out = await run("rg", [...args, "-e", String(input.pattern), "."], dir, signal);
+    return out ? clip(head + out) : "no matches";
   }
   if (name === "edit_file") {
     const file = inside(root, input.path);
@@ -176,14 +193,14 @@ export async function execute(name: string, input: Record<string, any>, ctx: Too
     const count = old ? before.split(old).length - 1 : 0;
     if (count !== 1) throw new Error(`old_text must match exactly once, matched ${count} times`);
     writeFileSync(file, before.replace(old, () => fix(String(input.new_text))), "utf8");
-    return "edited";
+    return "edited" + (await autoFormat(file, locate(root, file)!.repo, signal));
   }
   if (name === "write_file") {
     const file = inside(root, input.path);
     const existed = existsSync(file);
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, String(input.content), "utf8");
-    return existed ? "overwritten" : "created";
+    return (existed ? "overwritten" : "created") + (await autoFormat(file, locate(root, file)!.repo, signal));
   }
   if (name === "create_artifact") {
     const dir = inside(root, ".openbuild/artifacts");

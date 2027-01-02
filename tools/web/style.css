@@ -1,0 +1,35 @@
+:root { color-scheme: light dark; --bg: #f6f6f4; --card: #fff; --fg: #1c1c1c; --dim: #666; --line: #ddd; --accent: #1f6feb; --warn: #b35900; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #111214; --card: #1b1d21; --fg: #e8e8e8; --dim: #9a9a9a; --line: #33363c; --accent: #4c8dff; --warn: #ffab4d; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.45 system-ui, sans-serif; min-height: 100dvh; display: flex; flex-direction: column; }
+#top { position: sticky; top: 0; z-index: 1; max-height: 75dvh; overflow: auto; background: var(--bg); }
+header { display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: var(--card); border-bottom: 1px solid var(--line); }
+h1 { flex: 1; margin: 0; font-size: 17px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#state { color: var(--dim); font-size: 13px; }
+button, input, textarea, select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; min-height: 44px; }
+button[type="submit"], .yes, #newChat { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:disabled { opacity: .5; }
+main { flex: 1; padding: 12px; width: 100%; max-width: 760px; margin: 0 auto; }
+#notice { margin: 0; padding: 8px 12px; color: var(--warn); }
+#pairForm { display: flex; gap: 8px; }
+#code { flex: 1; min-width: 0; text-transform: uppercase; letter-spacing: 2px; }
+#newChat { width: 100%; }
+#chats { list-style: none; padding: 0; }
+#chats button { width: 100%; display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; text-align: left; }
+#chats span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#chats span + span { color: var(--dim); font-size: 13px; }
+article { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin-bottom: 10px; }
+article.user { border-left: 3px solid var(--accent); }
+article b { font-size: 13px; color: var(--dim); }
+pre { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+#approvals section { margin: 8px 12px; padding: 10px 12px; border: 2px solid var(--warn); border-radius: 10px; background: var(--card); }
+#approvals pre { font: 13px/1.4 ui-monospace, monospace; max-height: 40dvh; overflow: auto; }
+#approvals div { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+#approvals div button { flex: 1; }
+#composer { position: sticky; bottom: 0; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--line); }
+#composer textarea { width: 100%; resize: vertical; }
+#composer div { display: flex; gap: 8px; margin-top: 6px; justify-content: flex-end; }
+#mode { margin-right: auto; }

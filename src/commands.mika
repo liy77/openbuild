@@ -1,0 +1,128 @@
+// Custom slash commands (.openbuild/commands/*.md): the harness reads and expands them.
+import util from "./util.mika"
+import jsonline from "./jsonline.mika"
+import i18n from "./i18n.mika"
+import finder from "./finder.mika"
+import chat_session from "./chat_session.mika"
+import { proc_write_line, proc_alive } from @std
+import { AppState } from "./state.mika"
+
+pub class State {
+    /// "name¦description" of every command of the open project.
+    rows: Vec<string>
+    /// What was typed for the command being expanded.
+    typed: string
+    /// Why nothing was sent: 0 it was, 1 see the status bar, 2 it has to be enabled first.
+    blocked: int
+    /// "name¦description" of the custom agents (.openbuild/agents/*.md).
+    agents: Vec<string>
+    /// The agent the harness confirmed, waiting to be picked for the chat.
+    agent: string
+}
+
+pub func State slash_blank() {
+    return State { rows: [], typed: "", blocked: 0, agents: [], agent: "" }
+}
+
+func void slash_write(st: AppState, action: string, name: string, args: string) {
+    h = st.harness.handle
+    if h < 0 || !proc_alive(h) { return }
+    _ = proc_write_line(h, "{\"cmd\":\"command\",\"action\":\"" + action + "\",\"name\":\"" + jsonline.escape(name) + "\",\"args\":\"" + jsonline.escape(args)
+        + "\",\"chat\":\"" + jsonline.escape(st.ux.hub.thread) + "\",\"workspace\":\"" + jsonline.escape(st.workspace) + "\",\"lang\":\"" + st.harness.lang + "\"}")
+}
+
+pub func void slash_list(st: AppState) {
+    slash_write(st, "list", "", "")
+}
+
+/// `/name arguments`: the answer comes back through `take`.
+pub func void slash_run(mut st: AppState, text: string) {
+    if st.thinking {
+        st.message = i18n.t(st.pt, "Wait for the answer, or start another chat with Ctrl+L", "Espere a resposta, ou abra outra conversa com Ctrl+L")
+        return
+    }
+    mut end = util.find_sub(text, " ")
+    lines = util.find_sub(text, "\n")
+    if lines >= 0 && (end < 0 || lines < end) { end = lines }
+    if end < 0 { end = text.byte_len() }
+    st.ux.cmds.typed = text
+    slash_write(st, "expand", text.slice(1, end), text.slice(end, text.byte_len()).trim())
+}
+
+/// `/agent name`: the harness confirms it exists before the chat switches to it.
+pub func void slash_agent(mut st: AppState, name: string) {
+    st.ux.cmds.typed = "/agent " + name
+    slash_write(st, "agent", name, "")
+}
+
+/// The palette entries, one per command and one per agent.
+pub func Vec<string> slash_entries(st: AppState) {
+    mut out: Vec<string> = []
+    for row in st.ux.cmds.rows {
+        parts = row.split("¦")
+        out.push("> /" + parts[0] + "  " + (parts.len() > 1 ? parts[1] : ""))
+    }
+    for row in st.ux.cmds.agents {
+        parts = row.split("¦")
+        out.push("> /agent " + parts[0] + "  " + (parts.len() > 1 ? parts[1] : ""))
+    }
+    return out
+}
+
+/// The name in a palette entry built by `entries`, or "".
+pub func string slash_chosen(entry: string) {
+    if !util.starts_with(entry, "> /") { return "" }
+    end = util.find_sub(entry, "  ")
+    return entry.slice(3, end < 0 ? entry.byte_len() : end)
+}
+
+/// The list arrived while the palette may already be open.
+func void refresh_palette(mut st: AppState) {
+    if !st.palette_open { return }
+    mut all: Vec<string> = []
+    for entry in st.palette_all {
+        if !util.starts_with(entry, "> /") { all.push(entry) }
+    }
+    for entry in slash_entries(st) { all.push(entry) }
+    st.palette_all = all
+    typed = st.palette.text
+    if util.starts_with(typed, ">") { finder.filter(st) }
+}
+
+/// Handles what the harness sent. Returns the expanded prompt to send now, or "".
+pub func string slash_take(mut st: AppState) {
+    if st.harness.command_lines.len() == 0 { return "" }
+    incoming = st.harness.command_lines
+    st.harness.command_lines = []
+    mut prompt = ""
+    for line in incoming {
+        if line.contains("\"event\":\"commands\"") {
+            st.ux.cmds.rows = util.split_lines(chat_session.parse_json_string(line, "rows"))
+            st.ux.cmds.agents = util.split_lines(chat_session.parse_json_string(line, "agents"))
+            refresh_palette(st)
+            continue
+        }
+        // An answer for a conversation that is no longer on screen is not sent anywhere else.
+        if chat_session.parse_json_string(line, "chat") != st.ux.hub.thread || chat_session.parse_json_string(line, "workspace") != st.workspace { continue }
+        name = chat_session.parse_json_string(line, "name")
+        failed = chat_session.parse_json_string(line, "failed")
+        if failed != "" { st.ux.cmds.blocked = failed == "approval" ? 2 : 1 }
+        picked = chat_session.parse_json_string(line, "agent")
+        if picked != "" {
+            st.ux.cmds.agent = picked
+        } else if failed == "noagent" {
+            st.message = i18n.t(st.pt, "No agent named " + name + ". See Extensions > Agents, or /agent off", "Não há agente chamado " + name + ". Veja Extensões > Agentes, ou /agent off")
+        } else if failed == "" {
+            prompt = chat_session.parse_json_string(line, "text")
+        } else if failed == "unknown" {
+            st.message = i18n.t(st.pt, "No command /", "Não há o comando /") + name + i18n.t(st.pt, ". Commands: /new /resume /chats /rename /pin /delete /fork /edit /find /export /undo /redo /stop /room /theme /project /bot /newbot /compact /agent /usage /limit 750k /plan /ask /auto /paste /model /provider /login /key /lang, or your own in .openbuild/commands", ". Comandos: /new /resume /chats /rename /pin /delete /fork /edit /find /export /undo /redo /stop /room /theme /project /bot /newbot /compact /agent /usage /limit 750k /plan /ask /auto /paste /model /provider /login /key /lang, ou os seus em .openbuild/commands")
+        } else if failed == "approval" {
+            st.message = "/" + name + i18n.t(st.pt, " runs shell from this project and is off: read it in Extensions > Commands and enable it", " roda shell deste projeto e está desligado: leia em Extensões > Comandos e ligue")
+        } else if failed == "hidden" {
+            st.message = "/" + name + i18n.t(st.pt, " has hidden characters in its shell and will not run", " tem caracteres ocultos no shell e não vai rodar")
+        } else {
+            st.message = "/" + name + i18n.t(st.pt, ": these arguments cannot be passed to a shell command", ": estes argumentos não podem ir para um comando de shell")
+        }
+    }
+    return prompt
+}

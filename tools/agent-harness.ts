@@ -9,30 +9,30 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { spawnTool } from "./node-run.js";
-import { runTurn } from "./agent/loop.js";
+import { runTurn, type Turn as LoopTurn } from "./agent/loop.js";
+import { taskTool } from "./agent/task.js";
+import { browserTools, stopBrowser } from "./agent/browser.js";
+import { agentByName, agentsOf, allowedBy, modelFor, stepsOf, type AgentDef } from "./agent/agents.js";
 import type { Mode } from "./agent/tools.js";
-import { stopAll, toolsOf } from "./agent/extensions.js";
-import { panel, schedule, stopSchedules } from "./agent/panels.js";
+import { scan, stopAll, toolsOf } from "./agent/extensions.js";
+import { expand as expandCommand } from "./agent/commands.js";
+import { gitAction } from "./agent/git.js";
+import { listRepos, locate, reposCommand } from "./agent/repos.js";
+import { artifactsDir, panel } from "./agent/panels.js";
+import { startAutomations, stopAutomations } from "./agent/automations.js";
 import { prefs } from "./agent/store.js";
 import { suggest } from "./agent/suggest.js";
+import { session, type SessionRequest } from "./agent/sessions.js";
+import { allProviders, catalogRows, fetchModels, type Provider } from "./agent/providers.js";
+import { runAcp } from "./agent/acp.js";
+import { chatDir, worktreeAction, worktreeRows } from "./agent/worktrees.js";
+import { stopVoice, voice } from "./agent/voice.js";
+import { revert, startTurn, type Checkpoint } from "./agent/checkpoints.js";
 import { addUsage, appendMessage, botById, hub, memoryOf, remember, setThreadState, type Bot, type HubRequest, type ThreadState } from "./agent/hub.js";
 import { addTokens, estimate, exceeded, fit, guessed, inputOf, record, sessionTotal, short, today, tokenLine, windowFor, withoutTokenLines, type Tokens } from "./agent/usage.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_PATH = path.join(__dirname, "..", "config", "providers.json");
-
-type Provider = {
-  id: string;
-  label: string;
-  auth?: string;
-  models?: string[];
-  credentialHost?: string;
-  baseUrl?: string;
-  wire?: string;
-  opencodeSession?: boolean;
-  note?: string;
-  suggestModel?: string;
-};
 
 type ProvidersCfg = {
   providers?: Provider[];
@@ -48,6 +48,7 @@ function expand(p: string) {
 
 function loadProviders(): ProvidersCfg {
   const raw = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as ProvidersCfg;
+  raw.providers = allProviders(raw.providers || []);
   raw.credentialsPath = expand(
     raw.credentialsFile || path.join(expand("%USERPROFILE%"), ".openbuild", "credentials.json"),
   );
@@ -156,7 +157,8 @@ function providerById(cfg: ProvidersCfg, id: string) {
 }
 
 function resolveKey(cfg: ProvidersCfg, provider: Provider) {
-  if (!provider.credentialHost) return process.env.OPENAI_API_KEY || "";
+  // No host, no key: one provider's key never stands in for another's.
+  if (!provider.credentialHost) return "";
   const creds = loadCreds(cfg);
   if (creds[provider.credentialHost]) return creds[provider.credentialHost];
   const envMap: Record<string, string> = {
@@ -167,7 +169,7 @@ function resolveKey(cfg: ProvidersCfg, provider: Provider) {
     "openrouter.ai": "OPENROUTER_API_KEY",
     "generativelanguage.googleapis.com": "GEMINI_API_KEY",
   };
-  const ev = envMap[provider.credentialHost];
+  const ev = provider.user ? provider.keyEnv : envMap[provider.credentialHost];
   return ev ? process.env[ev] || "" : "";
 }
 
@@ -202,6 +204,8 @@ const SYSTEM = [
 function systemFor(root: string, mode: Mode) {
   let out = SYSTEM + `\nWorkspace: ${root}\nPlatform: ${process.platform}`;
   if (mode === "plan") out += "\nPlan mode: investigate and propose a plan. You cannot change files or run commands.";
+  const repos = listRepos(root);
+  if (repos.length) out += `\nOther repositories the user added, also open to the file tools (use absolute paths; glob and grep take one as path):\n${repos.join("\n")}`;
   for (const name of prefs().instructions ? ["AGENTS.md", "CLAUDE.md"] : []) {
     const file = path.join(root, name);
     if (existsSync(file)) {
@@ -232,16 +236,20 @@ function meter(used: number, window: number) {
 
 /** One conversation answering; several run side by side, each with its own approval and stop. */
 type Run = {
+  /** What this user turn changed, for /undo. */
+  checkpoint?: Checkpoint;
   controller: AbortController;
   waiting: ((answer: string) => void) | null;
   /** What the user said while bots were taking turns, not yet answered. */
   said: string[];
   room: boolean;
   project: string;
+  /** Started by a schedule, the webhook or the API, not by the user at the screen. */
+  unattended?: boolean;
 };
 const runs = new Map<string, Run>();
-/** Conversations where the user answered "always". */
-const allowed = new Set<string>();
+/** Threads a schedule opened, until their first answer starts. */
+const pending = new Set<string>();
 /** The project on screen: conversation states are listed for it, whichever run changed them. */
 let shown = "";
 
@@ -280,6 +288,8 @@ type Turn = {
   project: string;
   thread: string;
   bot?: Bot;
+  /** A custom agent picked for the chat; it only narrows what the chat may do. */
+  agent?: AgentDef;
   mode: string;
   history: ChatMsg[];
   /** Extra lines for the system prompt. */
@@ -289,10 +299,12 @@ type Turn = {
 /** One bot, or the plain agent, answering once. Returns the text it produced. */
 async function answer(cfg: ProvidersCfg, run: Run, turn: Turn, emit: (body: Record<string, unknown>) => void) {
   let { provider, model } = turn;
-  const { bot, project, thread } = turn;
-  // The bot's own folder and access win over those of the chat.
-  const root = bot?.folder && existsSync(bot.folder) ? bot.folder : project;
-  const mode = (turn.mode === "plan" ? "plan" : [bot?.access, turn.mode].find((m) => ["plan", "ask", "edits", "auto"].includes(String(m))) ?? "ask") as Mode;
+  const { bot, agent, project, thread } = turn;
+  // The bot's own folder and access win over those of the chat; then the chat's worktree.
+  const root = bot?.folder && existsSync(bot.folder) ? bot.folder : chatDir(project, thread, lang === "pt");
+  // A scheduled prompt asks (or only plans), whatever the chat is set to.
+  const asked = run.unattended && turn.mode !== "plan" ? "ask" : turn.mode;
+  const mode = (asked === "plan" ? "plan" : [run.unattended ? undefined : bot?.access, asked].find((m) => ["plan", "ask", "edits", "auto"].includes(String(m))) ?? "ask") as Mode;
   // The token reports are for the user, not for the model.
   const history = turn.history.map((m) => (m.role === "assistant" && typeof m.content === "string" ? { ...m, content: withoutTokenLines(m.content) } : { ...m }));
   /** Everything this answer spent, over all its requests. */
@@ -307,14 +319,61 @@ async function answer(cfg: ProvidersCfg, run: Run, turn: Turn, emit: (body: Reco
   };
   const last = history[history.length - 1];
   if (last?.role === "user") last.content = attach(root, last.content);
-  const persona = bot ? `Your name in this conversation is ${bot.name}.${bot.job ? `\nYour instructions:\n${bot.job}` : ""}` : "";
+  const who = bot?.name ?? agent?.name;
+  const job = bot?.job ?? agent?.prompt;
+  const persona = who ? `Your name in this conversation is ${who}.${job ? `\nYour instructions:\n${job}` : ""}` : "";
   let text = "";
   const say = (piece: string) => {
     text += piece;
     emit({ event: "token", text: piece });
   };
 
+  if (provider.acp) {
+    // Its tools are its own: neither plan mode, a tool list nor a schedule can hold them.
+    if (run.unattended || mode === "plan" || agent?.tools || bot?.tools) throw new Error(tr(`${provider.label} runs its own tools, so plan mode, scheduled prompts and tool limits cannot be enforced. Pick another provider.`, `${provider.label} roda as próprias ferramentas, então modo plano, prompts agendados e limites de ferramentas não são garantidos. Escolha outro provedor.`));
+    if (exceeded()) throw new Error(tr("Token limit reached. See the Usage tab.", "Limite de tokens atingido. Veja a aba Uso."));
+    await run.checkpoint?.before(root, undefined, say);
+    const prompt = [systemFor(root, mode), persona, turn.extraSystem ?? "", ...history.map((m) => `${m.role === "assistant" ? "Assistant" : "User"}: ${m.content}${m.images ? `\n[images: ${m.images}]` : ""}`)].filter(Boolean).join("\n\n");
+    let reply = "";
+    try {
+      await runAcp({ agent: provider.acp, cwd: root, prompt, signal: run.controller.signal, host: {
+        token: (piece) => { reply += piece; say(piece); },
+        tool: (line) => say(line.startsWith("  ⎿") ? `${line}\n` : `\n${line}\n`),
+        permit: async (detail) => {
+          if (mode === "auto") return true;
+          if (thread) { setThreadState(project, thread, "approval"); publish(); }
+          emit({ event: "permission", detail });
+          return new Promise<boolean>((resolve) => {
+            const stopped = () => done(false);
+            const done = (yes: boolean) => {
+              run.waiting = null;
+              run.controller.signal.removeEventListener("abort", stopped);
+              if (thread && !run.controller.signal.aborted) { setThreadState(project, thread, "working"); publish(); }
+              resolve(yes);
+            };
+            run.controller.signal.addEventListener("abort", stopped, { once: true });
+            run.waiting = (choice) => done(choice === "yes" || choice === "always");
+          });
+        },
+      } });
+    } catch (e) {
+      throw Object.assign(e as Error, { partial: text });
+    } finally {
+      // ACP reports no usage: estimated.
+      const spent = guessed(estimate(prompt), estimate(reply));
+      record(provider.id, spent);
+      count(spent);
+    }
+    report();
+    return text;
+  }
   if (provider.id === "grok_daemon" || provider.id === "local_acp") {
+    // These run their own tools without asking, which a scheduled prompt may not do.
+    if (run.unattended) throw new Error(tr("Scheduled and API prompts need a provider with an API, not the agent-host", "Prompts agendados e da API precisam de um provedor com API, não o agent-host"));
+    // Their tools run elsewhere, where a restriction could not be held.
+    if (agent?.tools) throw new Error(tr(`The agent ${agent.name} limits tools, which ${provider.label} cannot enforce. Pick another provider.`, `O agente ${agent.name} limita ferramentas, o que ${provider.label} não garante. Escolha outro provedor.`));
+    // The agent-host runs its own tools, so the checkpoint cannot wait for one.
+    if (mode !== "plan") await run.checkpoint?.before(root, undefined, say);
     const rpc = await runDaemonRpc({ cmd: "chat", workspace: root, model, messages: [...(persona ? [{ role: "user", content: persona }] : []), ...history].map(({ images, ...m }) => (images ? { ...m, content: `${m.content}\n[images: ${images}]` } : m)) });
     if (rpc.text) say(String(rpc.text));
     if (!rpc.ok && rpc.error) throw new Error(String(rpc.error));
@@ -326,11 +385,15 @@ async function answer(cfg: ProvidersCfg, run: Run, turn: Turn, emit: (body: Reco
   // A conta Grok Build conversa pela API da xAI.
   if (provider.id === "grok_build") provider = providerById(cfg, "grok_api") || provider;
   const apiKey = resolveKey(cfg, provider);
-  if (!apiKey) throw new Error(tr(`No API key for ${provider.label}. Type /key or set the environment variable.`, `Sem chave para ${provider.label}. Digite /key ou defina a variável de ambiente.`));
+  if (!apiKey && provider.auth !== "none") throw new Error(tr(`No API key for ${provider.label}. Type /key or set the environment variable.`, `Sem chave para ${provider.label}. Digite /key ou defina a variável de ambiente.`));
   if (exceeded()) throw new Error(exceeded() === "daily"
     ? tr("Daily token limit reached. Raise it in the Usage tab or with /limit.", "Limite diário de tokens atingido. Aumente na aba Uso ou com /limit.")
     : tr("Session token limit reached. Raise it in the Usage tab or with /limit session.", "Limite de tokens da sessão atingido. Aumente na aba Uso ou com /limit session."));
   const wire = provider.wire === "anthropic_messages" ? "anthropic" : "openai";
+  const wanted = agent ? modelFor(agent, model, provider.models ?? []) : model;
+  if (agent?.model && wanted !== agent.model) say(`\n${tr(`The project agent asks for ${agent.model}, which is not listed for ${provider.label}: using ${model}`, `O agente do projeto pede ${agent.model}, que não está na lista de ${provider.label}: usando ${model}`)}\n`);
+  model = wanted;
+  if (provider.auth === "none" && model === "default") throw new Error(tr(`${provider.label} has no model listed. Start its server and type /models.`, `${provider.label} não tem modelo listado. Inicie o servidor dele e digite /models.`));
   const window = windowFor(model);
   const providerId = provider.id;
   const controller = run.controller;
@@ -359,6 +422,10 @@ async function answer(cfg: ProvidersCfg, run: Run, turn: Turn, emit: (body: Reco
       extra.specs.push({ name: "remember", description: "Save one short fact to your own memory, kept across conversations.", parameters: { type: "object", properties: { note: { type: "string" } }, required: ["note"] } });
       extra.calls.set("remember", async (input) => { remember(bot.id, String(input.note)); return "saved"; });
     }
+    for (const t of browserTools(root, thread, controller.signal)) {
+      extra.specs.push(t.spec);
+      extra.calls.set(t.spec.name, t.call);
+    }
     let system = systemFor(root, mode);
     if (persona) system += `\n\n${persona}`;
     if (turn.extraSystem) system += `\n\n${turn.extraSystem}`;
@@ -367,26 +434,35 @@ async function answer(cfg: ProvidersCfg, run: Run, turn: Turn, emit: (body: Reco
     if (extra.skillList) system += `\n\nSkills you can load with load_skill:\n${extra.skillList}`;
     const { kept, dropped } = fit(history, window * 0.6);
     if (dropped) note(tr(`context: ${dropped} old messages left out (/compact summarizes)`, `contexto: ${dropped} mensagens antigas deixadas de fora (/compact resume)`));
-    await runTurn({
+    const request: LoopTurn = {
+      beforeWrite: async (file) => {
+        const at = file === undefined ? undefined : locate(root, file);
+        if (at) return run.checkpoint?.before(at.repo, at.full, note);
+        // A command or an extension may change any of them.
+        for (const folder of [root, ...listRepos(root)]) await run.checkpoint?.before(folder, undefined, note);
+      },
       allowed: bot?.tools,
       effort: bot?.effort,
       window,
       wire,
-      url: wire === "anthropic" ? `${(provider.baseUrl || "https://api.anthropic.com/v1").replace(/\/$/, "")}/messages` : `${provider.baseUrl!.replace(/\/$/, "")}/chat/completions`,
+      url: wire === "anthropic" ? `${(provider.baseUrl || "https://api.anthropic.com").replace(/\/(v1)?\/?$/, "")}/v1/messages` : `${provider.baseUrl!.replace(/\/$/, "")}/chat/completions`,
       apiKey,
       model,
       headers: provider.opencodeSession ? { "x-opencode-session": opencodeSession } : undefined,
       system,
       extra,
-      maxSteps: prefs().maxSteps,
+      maxSteps: agent ? stepsOf(agent, prefs().maxSteps) : prefs().maxSteps,
+      only: agent && ((name) => allowedBy(agent, name)),
       history: withImages(kept, wire),
       mode,
+      unattended: run.unattended,
       ctx: { root, signal: controller.signal, firecrawlKey: process.env.FIRECRAWL_API_KEY || loadCreds(cfg).firecrawl || "" },
       events: {
-        usage: (t) => {
+        usage: (t, child) => {
           record(providerId, t);
           count(t);
-          meter(inputOf(t) + t.out, window);
+          // A child's context is its own: only the totals move.
+          meter(child ? -1 : inputOf(t) + t.out, window);
           if (exceeded()) controller.abort(new Error("limit"));
         },
         token: say,
@@ -404,20 +480,33 @@ async function answer(cfg: ProvidersCfg, run: Run, turn: Turn, emit: (body: Reco
           say(line.startsWith("  ⎿") ? `${line}\n` : `\n${line}\n`);
         },
         permit: (detail) => {
-          if (allowed.has(thread)) return Promise.resolve(true);
           mark("approval");
           emit({ event: "permission", detail });
           return new Promise((resolve) => {
             run.waiting = (choice) => {
               run.waiting = null;
               if (!controller.signal.aborted) mark("working");
-              if (choice === "always") allowed.add(thread);
-              resolve(choice !== "no");
+              resolve(choice === "always" ? "always" : choice === "yes");
             };
           });
         },
       },
-    });
+    };
+    // Child agents are a tool of this answer; a bot with no tools has nothing to lend them.
+    if (!bot?.tools || bot.tools.length) {
+      const base = systemFor(root, mode) + (extra.skillList ? `\n\nSkills you can load with load_skill:\n${extra.skillList}` : "");
+      const task = taskTool(root, () => request, base, {
+        progress: (line) => say(`${text && !text.endsWith("\n") ? "\n" : ""}  ┊ ${line}\n`),
+        diff: (block) => say(`\n${block}\n`),
+        step: () => { steps++; },
+        changed: (file) => { changed.add(file); },
+        tr,
+        models: provider.models ?? [],
+      });
+      extra.specs.push(task.spec);
+      extra.calls.set("task", task.call);
+    }
+    await runTurn(request);
     summary();
     report();
     return text;
@@ -497,7 +586,7 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
     return;
   }
   const isRoom = String(msg.bot || "").startsWith("room:");
-  const run: Run = { controller: new AbortController(), waiting: null, said: [], room: isRoom, project };
+  const run: Run = { controller: new AbortController(), waiting: null, said: [], room: isRoom, project, unattended: pending.delete(thread) || msg.unattended === true };
   runs.set(thread, run);
   shown ||= project;
   const mark = (state: ThreadState) => {
@@ -507,7 +596,9 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
   };
   const compact = msg.compact === true;
   const bot = !isRoom && msg.bot ? botById(String(msg.bot)) : undefined;
-  const who = bot?.name ?? String(msg.who || "Agent");
+  const agentName = /^agent:(.+)$/.exec(String(msg.bot || ""))?.[1];
+  const agent = agentName ? agentByName(project, agentName) : undefined;
+  const who = bot?.name ?? agent?.name ?? String(msg.who || "Agent");
   /** The answer goes into the saved conversation here, whether or not it is on screen. */
   const keep = (text: string, failed = false) => {
     if (isRoom || !thread) return;
@@ -516,13 +607,21 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
       appendMessage(project, thread, { role: "user", who: tr("Summary", "Resumo"), content: head + text, bot: "" }, true);
     } else appendMessage(project, thread, { role: "assistant", who, content: text, bot: String(msg.bot || "") });
   };
+  // A summary calls no tools and is not a turn to undo.
+  if (!compact) {
+    const asked = ((msg.messages || []) as ChatMsg[]).filter((m) => m.role === "user").at(-1);
+    run.checkpoint = startTurn(project, thread, String(asked?.content ?? ""));
+  }
   mark("working");
   try {
+    // A missing agent must not fall back to the unrestricted one.
+    if (agentName && !agent) throw new Error(tr(`No agent named ${agentName}. /agent off returns to the plain agent.`, `Não há agente chamado ${agentName}. /agent off volta ao agente comum.`));
     if (isRoom) await room(cfg, run, msg, thread, emit);
     else {
-      const text = await answer(cfg, run, { ...chosen(cfg, msg, bot), project, thread, bot, mode: String(msg.mode), history: (msg.messages || []) as ChatMsg[] }, emit);
+      const text = await answer(cfg, run, { ...chosen(cfg, msg, bot), project, thread, bot, agent, mode: String(msg.mode), history: (msg.messages || []) as ChatMsg[] }, emit);
       keep(text.trim() || tr("(empty response)", "(resposta vazia)"));
     }
+    await run.checkpoint?.finish().catch(() => {});
     runs.delete(thread);
     mark(run.controller.signal.aborted ? "stopped" : "done");
     emit({ event: "done" });
@@ -532,11 +631,49 @@ async function handleChat(cfg: ProvidersCfg, id: number, msg: Record<string, unk
     const partial = String((e as { partial?: string }).partial ?? "").trim();
     const message = stopped ? "" : limit ? tr(`Token limit reached (${short(today())} today). See the Usage tab.`, `Limite de tokens atingido (${short(today())} hoje). Veja a aba Uso.`) : String((e as Error).message || e);
     if (!isRoom) keep(`${partial}${message ? `\n✗ ${message}` : ""}`.trim() || tr("■ stopped", "■ parado"), true);
+    await run.checkpoint?.finish().catch(() => {});
     runs.delete(thread);
     mark(stopped ? "stopped" : "error");
     if (stopped) emit({ event: "done" });
     else emit({ event: "error", message });
   }
+}
+
+/** /undo and /redo: the files, and the saved conversation, go back or forward. */
+async function handleCheckpoint(msg: Record<string, unknown>) {
+  const thread = String(msg.thread || "");
+  const project = String(msg.workspace || process.cwd());
+  const pt = msg.lang === "pt";
+  let note = pt ? "Espere a resposta terminar ou aperte Esc" : "Wait for the answer to finish, or press Esc";
+  let files = 0;
+  // Files must not move under an answer that is still working on this project.
+  if (![...runs.values()].some((r) => r.project === project)) {
+    try {
+      ({ note, files } = await revert(project, thread, msg.action === "redo" ? "redo" : "undo", String(msg.words || ""), pt));
+    } catch (e) {
+      note = `✗ ${(e as Error).message}`;
+    }
+  }
+  reply(0, { event: "hub", ...hub({ action: "thread", target: thread, workspace: project, pt, live: [...runs.keys()] }), note, ...(files ? { reverted: "1" } : {}) });
+}
+
+/** Rename, pin, fork, edit and export of saved conversations. */
+async function handleSession(msg: Record<string, unknown>) {
+  const thread = String(msg.thread || "");
+  const project = String(msg.workspace || process.cwd());
+  const pt = msg.lang === "pt";
+  let out: Awaited<ReturnType<typeof session>> = { note: pt ? "Espere a resposta terminar ou aperte Esc" : "Wait for the answer to finish, or press Esc" };
+  // A rewind must not happen under an answer still working on the conversation or its files.
+  const busy = msg.action === "edit" && [...runs.entries()].some(([id, r]) => id === thread || (r.project === project && String(msg.value).includes("revert")));
+  if (!busy) {
+    try {
+      out = await session({ ...(msg as unknown as SessionRequest), workspace: project, thread, number: Number(msg.number) || 0, pt });
+    } catch (e) {
+      out = { note: `✗ ${(e as Error).message}` };
+    }
+  }
+  const view = hub({ action: out.show ? "thread" : "list", target: out.show, workspace: project, pt, live: [...runs.keys()] });
+  reply(0, { event: "hub", ...view, note: out.note, ...(out.resend ? { resend: out.resend, images: out.images ?? "" } : {}), ...(out.reverted ? { reverted: "1" } : {}) });
 }
 
 let suggesting: AbortController | null = null;
@@ -549,7 +686,7 @@ async function handleSuggest(cfg: ProvidersCfg, id: number, msg: Record<string, 
   if (provider?.id === "grok_build") provider = providerById(cfg, "grok_api");
   if (!provider?.baseUrl) return answer("", tr("suggestions need a provider with an API (not the agent-host)", "sugestões precisam de um provedor com API (não o agent-host)"));
   const apiKey = resolveKey(cfg, provider);
-  if (!apiKey) return answer("", tr(`no suggestions: no API key for ${provider.label} (/key)`, `sem sugestões: falta a chave de ${provider.label} (/key)`));
+  if (!apiKey && provider.auth !== "none") return answer("", tr(`no suggestions: no API key for ${provider.label} (/key)`, `sem sugestões: falta a chave de ${provider.label} (/key)`));
   const controller = new AbortController();
   suggesting = controller;
   try {
@@ -569,6 +706,33 @@ async function handleSuggest(cfg: ProvidersCfg, id: number, msg: Record<string, 
   } catch (e) {
     if (!controller.signal.aborted) answer("", tr("suggestion failed: ", "sugestão falhou: ") + utilClip(String((e as Error).message || e), 60));
   }
+}
+
+/** Sends the app its catalog. */
+function sendCatalog(note = "") {
+  reply(0, { event: "providers", rows: catalogRows(loadProviders().providers || []), note });
+}
+
+/** Reads /models: of one provider when named, otherwise of the local ones and the user's own. */
+async function refreshModels(only = "") {
+  const cfg = loadProviders();
+  const wanted = (cfg.providers || []).filter((p) => (only ? p.id === (only === "grok_build" ? "grok_api" : only) : p.auth === "none" || p.user));
+  let note = "";
+  await Promise.all(wanted.map(async (p) => {
+    const key = resolveKey(cfg, p);
+    if (!p.baseUrl || (!key && p.auth !== "none")) {
+      if (only) note = p.baseUrl ? tr(`No API key for ${p.label}: /key`, `Sem chave para ${p.label}: /key`) : tr(`${p.label} has no model list`, `${p.label} não tem lista de modelos`);
+      return;
+    }
+    try {
+      const n = await fetchModels(p, key);
+      if (only) note = `${p.label}: ${n} ${tr("model(s)", "modelo(s)")}`;
+    } catch (e) {
+      // At startup a local server that is not running is not news.
+      if (only) note = `✗ ${p.label}: ${utilClip(String((e as Error).cause ? ((e as Error).cause as Error).message : (e as Error).message), 60)}`;
+    }
+  }));
+  sendCatalog(note);
 }
 
 async function onLine(line: string) {
@@ -597,20 +761,78 @@ async function onLine(line: string) {
     }
     return;
   }
+  if (msg.cmd === "checkpoint") {
+    await handleCheckpoint(msg);
+    return;
+  }
   const cfg = loadProviders();
   if (msg.cmd === "panel") {
     const view = String(msg.view);
     const root = String(msg.workspace || process.cwd());
     const ctx = { root, pt: msg.lang === "pt", hasKey: (host: string) => !!loadCreds(cfg)[host] };
     if (view === "startup") {
-      schedule(root);
+      shown ||= root;
+      startAutomations({
+        root: () => shown || root,
+        busy: (thread) => runs.has(thread) || pending.has(thread),
+        artifacts: artifactsDir,
+        prompt: (workspace, thread, a) => {
+          pending.add(thread);
+          reply(0, { event: "automation", thread, name: a.name.replace(/[¦\r\n\t]+/g, " "), workspace, prompt: a.prompt });
+        },
+      });
       reply(Number(msg.id), { event: "mode", text: prefs().defaultMode });
       meter(0, 0);
+      reply(0, { event: "worktrees", rows: worktreeRows() });
+      sendCatalog();
+      void refreshModels();
       return;
     }
     const out = await panel(view, String(msg.action || ""), ctx, path.join(path.dirname(fileURLToPath(import.meta.url)), ".."));
     reply(Number(msg.id), { event: "panel", view, ...out });
     if (view === "usage") meter(-1, -1);
+    return;
+  }
+  if (msg.cmd === "repos") {
+    reply(0, reposCommand(msg));
+    return;
+  }
+  if (msg.cmd === "git") {
+    const project = String(msg.workspace || process.cwd());
+    // Another folder only if the user added it to this project.
+    const root = msg.repo ? listRepos(project).find((r) => r === msg.repo) : project;
+    if (!root) {
+      reply(0, { event: "git", workspace: project, ok: false, op: String(msg.op || msg.action), note: msg.lang === "pt" ? "Repositório fora da lista do projeto" : "Repository is not in this project's list", plan: "", token: "" });
+      return;
+    }
+    const out = await gitAction({ action: String(msg.action || ""), root, pt: msg.lang === "pt", path: String(msg.path || ""), op: String(msg.op || ""), message: String(msg.message || ""), token: String(msg.token || "") });
+    reply(0, { event: "git", workspace: project, ...out });
+    return;
+  }
+  if (msg.cmd === "worktree") {
+    const out = await worktreeAction({ words: String(msg.words || ""), project: String(msg.workspace || process.cwd()), thread: String(msg.thread || ""), pt: msg.lang === "pt", busy: (t) => runs.has(t) });
+    reply(0, { event: "worktrees", rows: worktreeRows(), ...out });
+    return;
+  }
+  if (msg.cmd === "session") {
+    await handleSession(msg);
+    return;
+  }
+  if (msg.cmd === "command") {
+    const root = String(msg.workspace || process.cwd());
+    const commands = scan(root).commands;
+    if (msg.action === "list") {
+      reply(0, { event: "commands", rows: commands.map((c) => `${c.name}¦${c.description.replace(/[¦\r\n\t]+/g, " ")}`).join("\n"), agents: agentsOf(root).map((a) => `${a.name}¦${a.description}`).join("\n") });
+      return;
+    }
+    const name = String(msg.name || "");
+    if (msg.action === "agent") {
+      const agent = agentByName(root, name);
+      reply(0, { event: "command", chat: String(msg.chat || ""), workspace: root, name, agent: agent?.name ?? "", failed: agent ? "" : "noagent" });
+      return;
+    }
+    const out = await expandCommand(commands.find((c) => c.name === name.toLowerCase()), String(msg.args || ""), chatDir(root, String(msg.chat || "")));
+    reply(0, { event: "command", chat: String(msg.chat || ""), workspace: root, name, text: "text" in out ? out.text : "", failed: "reason" in out ? out.reason : "" });
     return;
   }
   if (msg.cmd === "hub") {
@@ -621,6 +843,18 @@ async function onLine(line: string) {
     // Switching to another folder is confirmed by that folder's own "open".
     if (out.open) shown = out.open;
     reply(0, { event: "hub", ...out });
+    return;
+  }
+  if (msg.cmd === "providers") {
+    if (msg.lang === "en" || msg.lang === "pt") lang = msg.lang;
+    await refreshModels(String(msg.refresh || ""));
+    return;
+  }
+  if (msg.cmd === "voice") {
+    if (msg.lang === "en" || msg.lang === "pt") lang = msg.lang;
+    const provider = providerById(cfg, msg.provider === "grok_build" ? "grok_api" : String(msg.provider));
+    // Not awaited: "stop" and "cancel" arrive while it is recording.
+    void voice({ action: String(msg.action || ""), value: String(msg.value || ""), lang: String(msg.lang || ""), provider, apiKey: provider ? resolveKey(cfg, provider) : "", emit: (e) => reply(0, { event: "voice", ...e }) });
     return;
   }
   const id = Number(msg.id ?? 0);
@@ -694,7 +928,9 @@ rl.on("line", (line) => {
 });
 // O app fechou (ou morreu): não fica processo órfão.
 rl.on("close", () => {
-  stopSchedules();
+  stopAutomations();
   stopAll();
+  stopBrowser();
+  stopVoice();
   process.exit(0);
 });

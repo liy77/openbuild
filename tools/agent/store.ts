@@ -29,9 +29,19 @@ export type Prefs = {
   dailyLimit: number;
   sessionLimit: number;
   instructions: boolean;
+  /** Format what the agent writes; off by default. */
+  format?: boolean;
+  /** Voice input; off by default. */
+  voice?: "off" | "windows" | "provider";
+  voiceLang?: string;
+  voiceModel?: string;
+  /** The user's own formatter commands by extension, e.g. {".lua": ["stylua", "{file}"]}. */
+  formatters?: Record<string, string[]>;
   defaultMode: "plan" | "ask" | "auto";
   /** Automações agendadas ligadas, por id. */
   scheduled: Record<string, boolean>;
+  /** Local webhook trigger; off unless enabled. The token is in webhook-token.txt. */
+  webhook?: { enabled: boolean; port: number };
 };
 
 export function prefs(): Prefs {

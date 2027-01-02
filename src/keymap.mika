@@ -1,0 +1,206 @@
+// User keybindings from ~/.openbuild/keybindings.json. A bound key is translated to
+// the default code of its action, so the rest of the app only knows the defaults.
+// Approval keys (Ctrl+Y, Ctrl+A, Ctrl+N, Esc) and typed characters cannot be bound,
+// and no action translates to them.
+import { is_file, read } from @fs
+import util from "./util.mika"
+
+/// `translate` answers this for a default key the user moved elsewhere.
+pub const UNBOUND: int = -9
+
+const SHIFT: int = 2097152
+const ALT: int = 4194304
+const CTRL: int = 8388608
+const FKEYS: int = 1114128
+
+pub class Keys {
+    from: Vec<int>
+    to: Vec<int>
+    off: Vec<int>
+    /// Entries of the file that were refused.
+    bad: Vec<string>
+    count: int
+}
+
+pub func Keys blank() {
+    return Keys { from: [], to: [], off: [], bad: [], count: 0 }
+}
+
+/// The default codes of an action; empty for a name that is not one.
+pub func Vec<int> defaults(action: string) {
+    if action == "quit" { return [17] }
+    if action == "palette" { return [16, 5] }
+    if action == "commands" { return [FKEYS + 1] }
+    if action == "goto_line" { return [7] }
+    if action == "find" { return [6] }
+    if action == "find_next" { return [FKEYS + 3] }
+    if action == "search_project" { return [FKEYS + 4] }
+    if action == "symbols" { return [FKEYS + 6] }
+    if action == "references" { return [FKEYS + 7] }
+    if action == "problems" { return [FKEYS + 8] }
+    if action == "chat" { return [12] }
+    if action == "save" { return [19] }
+    if action == "toggle_agents" { return [10] }
+    if action == "toggle_files" { return [2] }
+    if action == "refresh" { return [18] }
+    if action == "close_tab" { return [23] }
+    if action == "next_tab" { return [CTRL + 1114124] }
+    if action == "prev_tab" { return [CTRL + 1114123] }
+    if action == "complete" { return [CTRL + 32] }
+    if action == "hover" { return [11] }
+    if action == "definition" { return [FKEYS + 12] }
+    if action == "toggle_comment" { return [CTRL + 47] }
+    if action == "delete_line" { return [SHIFT + 11] }
+    if action == "undo" { return [26] }
+    return []
+}
+
+func int special(name: string) {
+    names = ["up", "down", "left", "right", "enter", "backspace", "tab", "home", "end", "pageup", "pagedown", "delete"]
+    codes: Vec<int> = [1114113, 1114114, 1114115, 1114116, 1114117, 1114119, 1114120, 1114121, 1114122, 1114123, 1114124, 1114125]
+    for i in 0..names.len() {
+        if names[i] == name { return codes[i] }
+    }
+    return 0
+}
+
+/// The key code of a spec such as "ctrl+shift+p", "alt+x" or "f5"; -1 if it may not be bound.
+pub func int parse_key(spec: string) {
+    mut rest = spec.to_lowercase().trim()
+    mut ctrl = false
+    mut alt = false
+    mut shift = false
+    while true {
+        if util.starts_with(rest, "ctrl+") { ctrl = true; rest = rest.slice(5, rest.byte_len()) }
+        else if util.starts_with(rest, "alt+") { alt = true; rest = rest.slice(4, rest.byte_len()) }
+        else if util.starts_with(rest, "shift+") { shift = true; rest = rest.slice(6, rest.byte_len()) }
+        else { break }
+    }
+    flags = (ctrl ? CTRL : 0) + (alt ? ALT : 0) + (shift ? SHIFT : 0)
+    if rest.byte_len() >= 2 && rest.byte_at(0) == 102 && util.is_digits(rest.slice(1, rest.byte_len())) {
+        n = util.to_int(rest.slice(1, rest.byte_len()))
+        return n >= 1 && n <= 12 ? FKEYS + n + flags : -1
+    }
+    code = special(rest)
+    if code > 0 { return flags == 0 ? -1 : code + flags }
+    if rest == "space" { return ctrl && !alt && !shift ? CTRL + 32 : -1 }
+    if rest == "/" { return ctrl && !alt && !shift ? CTRL + 47 : -1 }
+    if rest.byte_len() != 1 { return -1 }
+    b = rest.byte_at(0)
+    if b < 97 || b > 122 { return -1 }
+    if alt { return ctrl || shift ? -1 : ALT + b }
+    if !ctrl { return -1 }
+    if shift { return SHIFT + b - 96 }
+    // Approvals (y, a, n), copy (c), and the codes of Tab and Enter (i, m).
+    if "yancim".contains(rest) { return -1 }
+    return b - 96
+}
+
+func int next_quote(text: string, from: int) {
+    mut i = from
+    while i < text.byte_len() {
+        if text.byte_at(i) == 92 { i += 2; continue }
+        if text.byte_at(i) == 34 { return i }
+        i += 1
+    }
+    return -1
+}
+
+func int skip_blank(text: string, from: int) {
+    mut i = from
+    while i < text.byte_len() && (text.byte_at(i) == 32 || text.byte_at(i) == 9 || text.byte_at(i) == 10 || text.byte_at(i) == 13) { i += 1 }
+    return i
+}
+
+/// Every `"key": "value"` of a small JSON file, as "key\tvalue", at any depth.
+/// A list gives one pair per string; an empty list gives an empty value.
+pub func Vec<string> json_pairs(text: string) {
+    mut out: Vec<string> = []
+    mut i = 0
+    n = text.byte_len()
+    while i < n {
+        if text.byte_at(i) != 34 { i += 1; continue }
+        end = next_quote(text, i + 1)
+        if end < 0 { break }
+        key = text.slice(i + 1, end)
+        i = skip_blank(text, end + 1)
+        if i >= n || text.byte_at(i) != 58 { continue }
+        i = skip_blank(text, i + 1)
+        if i >= n { break }
+        if text.byte_at(i) == 34 {
+            stop = next_quote(text, i + 1)
+            if stop < 0 { break }
+            out.push(key + "\t" + text.slice(i + 1, stop))
+            i = stop + 1
+        } else if text.byte_at(i) == 91 {
+            i = skip_blank(text, i + 1)
+            mut found = false
+            while i < n && text.byte_at(i) == 34 {
+                stop = next_quote(text, i + 1)
+                if stop < 0 { break }
+                out.push(key + "\t" + text.slice(i + 1, stop))
+                found = true
+                i = skip_blank(text, stop + 1)
+                if i < n && text.byte_at(i) == 44 { i = skip_blank(text, i + 1) }
+            }
+            if !found { out.push(key + "\t") }
+        }
+    }
+    return out
+}
+
+func bool has(values: Vec<int>, wanted: int) {
+    for v in values {
+        if v == wanted { return true }
+    }
+    return false
+}
+
+pub func Keys parse(text: string) {
+    mut keys = blank()
+    mut moved: Vec<int> = []
+    for pair in json_pairs(text) {
+        at = util.find_sub(pair, "\t")
+        action = pair.slice(0, at)
+        spec = pair.slice(at + 1, pair.byte_len())
+        own = defaults(action)
+        if own.len() == 0 { keys.bad.push(action); continue }
+        code = spec == "" ? 0 : parse_key(spec)
+        if code < 0 { keys.bad.push(action + ": " + spec); continue }
+        for d in own { moved.push(d) }
+        keys.count += 1
+        if code > 0 {
+            keys.from.push(code)
+            keys.to.push(own[0])
+        }
+    }
+    for d in moved {
+        if !has(keys.from, d) { keys.off.push(d) }
+    }
+    return keys
+}
+
+pub func Keys load(home: string, sep: string) {
+    path = home + sep + ".openbuild" + sep + "keybindings.json"
+    if !is_file(path) { return blank() }
+    return parse(read(path))
+}
+
+pub func int translate(keys: Keys, key: int) {
+    for i in 0..keys.from.len() {
+        if keys.from[i] == key { return keys.to[i] }
+    }
+    return has(keys.off, key) ? UNBOUND : key
+}
+
+test "approval keys cannot be bound or produced" {
+    for spec in ["ctrl+y", "ctrl+a", "ctrl+n", "y", "a", "n", "enter", "escape", "esc", "shift+y"] {
+        assert parse_key(spec) == -1, spec
+    }
+    keys = parse("{\"save\": \"ctrl+o\", \"quit\": \"ctrl+y\", \"close_tab\": \"\"}")
+    assert translate(keys, 15) == 19
+    assert translate(keys, 19) == UNBOUND
+    assert translate(keys, 23) == UNBOUND
+    assert translate(keys, 25) == 25 && translate(keys, 17) == 17
+    assert keys.bad.len() == 1
+}

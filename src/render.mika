@@ -3,6 +3,7 @@ import platform from "./platform.mika"
 import { Terminal } from @terminal
 import { now_ms } from @std
 import theme from "./theme.mika"
+import userthemes from "./userthemes.mika"
 import highlight from "./highlight.mika"
 import util from "./util.mika"
 import layout from "./layout.mika"
@@ -12,6 +13,7 @@ import icons from "./icons.mika"
 import chat from "./chat.mika"
 import panel from "./panel.mika"
 import i18n from "./i18n.mika"
+import voice from "./voice.mika"
 import ed from "./editor.mika"
 import finder from "./finder.mika"
 import data from "./data.mika"
@@ -20,6 +22,7 @@ import pixels from "./pixels.mika"
 import botart from "./botart.mika"
 import mascot from "./mascot.mika"
 import hub from "./hub.mika"
+import gitui from "./gitui.mika"
 import hubstate from "./hubstate.mika"
 import {
     AppState,
@@ -58,7 +61,7 @@ func void item(term: Terminal, st: AppState, row: int, col: int, width: int, tex
 /// Um tema na lista das configurações, com a amostra das suas cores.
 func void theme_row(term: Terminal, st: AppState, row: int, col: int, width: int, label: string, index: int, selected: bool) {
     p = theme.Palette::current()
-    sample = theme.of(index)
+    sample = userthemes.palette(st.ux.themes, index)
     item(term, st, row, col, width, label, p.text, selected)
     if width < 34 { return }
     put(term, row, col + 22, " Aa ", sample.text, sample.bg, 1)
@@ -211,7 +214,8 @@ pub func string chat_header(st: AppState) {
     if st.harness.mode == "auto" { mode = i18n.t(st.pt, "auto (no prompts)", "automático (sem perguntar)") }
     if st.ux.hub.bot.starts_with("room:") { return " " + icons.agent(st.nerd) + spent + data.room_name(st, st.ux.hub.bot) + " · " + mode + "  ⇧Tab" }
     bot = hubstate.bot_at(st.ux.hub, st.ux.hub.bot)
-    who = bot < 0 ? "" : st.ux.hub.bots[bot].name + " · "
+    mut who = bot < 0 ? "" : st.ux.hub.bots[bot].name + " · "
+    if st.ux.hub.bot.starts_with("agent:") { who = data.agent_name(st) + " · " }
     return " " + icons.agent(st.nerd) + spent + who + st.catalog.labels[pi] + " · " + model + " · " + mode + "  ⇧Tab"
 }
 
@@ -231,10 +235,12 @@ pub func Vec<string> panel_rows(st: AppState) {
     pt = st.pt
     if st.view == VIEW_SETTINGS {
         out.push("h¦¦" + i18n.t(pt, "THEME  · move to preview, Enter keeps", "TEMA  · passe para ver, Enter mantém"))
-        for i in 0..theme.THEMES {
+        for i in 0..userthemes.count(st.ux.themes) {
             mark = i == st.ux.picked ? "● " : "○ "
-            kind = theme.id(i) == "terminal" ? "auto" : (theme.light(i) ? i18n.t(pt, "light", "claro") : i18n.t(pt, "dark", "escuro"))
-            out.push("t¦theme:" + theme.id(i) + "¦" + mark + util.pad_right(theme.name(i), 10) + kind)
+            id = userthemes.id(st.ux.themes, i)
+            mut kind = i18n.t(pt, "yours", "seu")
+            if i < theme.THEMES { kind = id == "terminal" ? "auto" : (theme.light(i) ? i18n.t(pt, "light", "claro") : i18n.t(pt, "dark", "escuro")) }
+            out.push("t¦theme:" + id + "¦" + mark + util.pad_right(userthemes.name(st.ux.themes, i), 10) + kind)
         }
         out.push("h¦¦")
         icon_text = st.icons_mode + (st.nerd ? " (Nerd Font)" : i18n.t(pt, " (no Nerd Font found)", " (sem Nerd Font)"))
@@ -414,10 +420,7 @@ pub func Vec<string> center_lines(st: AppState) {
     mut out: Vec<string> = []
     if st.view == VIEW_SEARCH { return out }
     if st.view == VIEW_GIT {
-        if st.git_branch == "" { out.push("Git") }
-        else { out.push(icons.branch(st.nerd) + st.git_branch + i18n.t(pt, "   (click a file for its diff)", "   (clique no arquivo para ver o diff)")) }
-        for g in st.git_status { out.push(g) }
-        return out
+        return gitui.lines(st)
     }
     if st.view == VIEW_CONNECTIONS {
         out.push(i18n.t(pt, "Connections", "Conexões"))
@@ -455,11 +458,15 @@ pub class Permit {
 }
 
 pub func Vec<Permit> permit_buttons(st: AppState, lay: layout.Layout) {
-    labels = [i18n.t(st.pt, " Decline ^N ", " Recusar ^N "), i18n.t(st.pt, " Always in this chat ^A ", " Sempre nesta conversa ^A "), i18n.t(st.pt, " Approve ^Y ", " Aprovar ^Y ")]
+    labels = [i18n.t(st.pt, " Decline ^N ", " Recusar ^N "), i18n.t(st.pt, " Always in this project ^A ", " Sempre neste projeto ^A "), i18n.t(st.pt, " Approve ^Y ", " Aprovar ^Y ")]
     // A narrow panel keeps the three buttons with their shortcuts only.
-    if lay.center < 60 { labels = [" No ^N ", " All ^A ", " Yes ^Y "] }
-    if lay.center < 60 && st.pt { labels = [" Não ^N ", " Tudo ^A ", " Sim ^Y "] }
+    if lay.center < 60 { labels = [" No ^N ", " Always ^A ", " Yes ^Y "] }
+    if lay.center < 60 && st.pt { labels = [" Não ^N ", " Sempre ^A ", " Sim ^Y "] }
     answers = ["no", "always", "yes"]
+    // Narrower still, the shortcuts alone, so Approve is never pushed off the box.
+    mut wide = 0
+    for label in labels { wide += util.width_of(label) + 1 }
+    if wide > lay.center - 1 { labels = [" ^N ", " ^A ", " ^Y "] }
     mut total = 0
     for label in labels { total += util.width_of(label) + 1 }
     mut col = max(lay.center_x + lay.center - total - 2, lay.center_x + 1)
@@ -491,7 +498,10 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
                 if st.key_capture { title = i18n.t(st.pt, " API key ", " chave de API ") }
                 if st.harness.permission != "" { title = lay.center >= 90 ? i18n.t(st.pt, " allow? click or Ctrl ", " permitir? clique ou Ctrl ") : " ? " }
                 if st.thinking && st.ux.hub.bot.starts_with("room:") && st.harness.permission == "" { title = i18n.t(st.pt, " the bots are talking · Enter steps in · Esc stops ", " os bots estão conversando · Enter intervém · Esc para ") }
-                frame(term, x, row, w - 1, 1, title, st.focus_pane == PANE_EDITOR ? p.accent : p.border)
+                // The recording indicator, unless an approval needs the title.
+                mic = st.harness.permission == "" ? voice.voice_label(st) : ""
+                if mic != "" { title = mic }
+                frame(term, x, row, w - 1, 1, title, mic != "" ? p.err : (st.focus_pane == PANE_EDITOR ? p.accent : p.border))
                 if st.harness.permission != "" {
                     for b in permit_buttons(st, lay) {
                         mut bg = b.answer == "yes" ? theme.Palette::current().select : p.panel
@@ -521,6 +531,7 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
                 else if util.starts_with(line.text, "  ● ") || line.text.trim().starts_with("⎿") { fg = p.muted }
                 else if util.starts_with(line.text, "  ✗") { fg = p.err }
                 else if st.thinking && line.text.contains("▒") { fg = motion.gradient((now_ms() / 30) % 100) }
+                if st.ux.sess.query != "" && line.text.to_lowercase().contains(st.ux.sess.query) { fg = p.warn }
                 if !line.head && line.color != 0 { block_line(term, st, row, x, w, line, 300 + i) }
                 else {
                     if line.image != "" { fg = p.mocida }
@@ -564,7 +575,7 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
         parts = util.split_tabs(at < rows.len() ? rows[at] : "")
         kind = parts[0]
         label = " " + parts[2]
-        if kind == "t" { theme_row(term, st, row, x, w, label, theme.find(parts[1].slice(6, parts[1].byte_len())), at == st.ux.row_sel) }
+        if kind == "t" { theme_row(term, st, row, x, w, label, userthemes.find(st.ux.themes, parts[1].slice(6, parts[1].byte_len())), at == st.ux.row_sel) }
         else if kind == "i" || kind == "a" { item(term, st, row, x, w, label, kind == "a" ? p.mocida : p.text, at == st.ux.row_sel) }
         else {
             // g, w and e are limit bars: fine, close and over.
@@ -592,6 +603,7 @@ func void draw_center_row(term: Terminal, st: AppState, lay: layout.Layout, row:
     selected = false
     if text == "" { put(term, row, x, util.pad_right("", w), p.text, -1, 0) }
     else if util.starts_with(text, "  █") { put(term, row, x, util.pad_right(text, w), motion.gradient(at == 1 ? 10 : 80), -1, 1) }
+    else if st.view == VIEW_GIT { item(term, st, row, x, w, " " + text, at == 0 ? p.accent : p.text, gitui.selected(st, at)) }
     else { item(term, st, row, x, w, text, at == 0 ? p.accent : p.text, selected) }
 }
 
@@ -939,6 +951,8 @@ pub func void draw(st: AppState, term: Terminal) {
     // The meter takes the right end: the shortcuts are cut before it, not under it.
     size = util.width_of(meter_text(st))
     room = size < w / 2 + 10 ? w - size - 1 : w - 1
+    // The microphone stays visible in every view.
+    if voice.voice_busy(st) { status = voice.voice_label(st) + "│" + status }
     put(term, h, 1, util.pad_right(status, room), p.banner_fg, p.banner_bg, 0)
     usage_meter(term, st, w, h)
     if st.ux.popup.len() > 0 && !st.palette_open && !st.lsp.completion_open && st.view == VIEW_WORKSPACE { draw_popup(term, st, lay) }

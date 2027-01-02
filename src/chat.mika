@@ -215,7 +215,13 @@ func void greet_one(mut out: Vec<Line>, hub: hubstate.Hub, id: string, width: in
 
 pub func Vec<Line> layout(messages: Vec<Message>, pending_who: string, pending: string, pending_bot: string, hub: hubstate.Hub, width: int) {
     mut out: Vec<Line> = []
-    for m in messages { block(out, m.who, m.text, m.images, m.role == "user", m.bot, hub, width) }
+    // Prompts are numbered: /edit and /fork take the number.
+    mut asked = 0
+    for m in messages {
+        mine = m.role == "user"
+        if mine { asked += 1 }
+        block(out, mine ? m.who + " #${asked}" : m.who, m.text, m.images, mine, m.bot, hub, width)
+    }
     if pending_who != "" { block(out, pending_who, pending, "", false, pending_bot, hub, width) }
     if out.len() == 0 { greet(out, hub, width) }
     return out

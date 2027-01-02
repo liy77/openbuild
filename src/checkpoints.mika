@@ -1,0 +1,21 @@
+// /undo and /redo: the harness keeps the checkpoints (tools/agent/checkpoints.ts).
+import { proc_write_line, proc_alive } from @std
+import jsonline from "./jsonline.mika"
+import i18n from "./i18n.mika"
+import { AppState } from "./state.mika"
+
+/// `/undo [turns] [chat] [force]` or `/redo [turns] [force]`; false for anything else.
+pub func bool command(mut st: AppState, text: string) {
+    undo = text == "/undo" || text.starts_with("/undo ")
+    if !undo && text != "/redo" && !text.starts_with("/redo ") { return false }
+    if st.harness.handle < 0 || !proc_alive(st.harness.handle) {
+        st.message = i18n.t(st.pt, "The agent process is not running", "O agente não está rodando")
+        return true
+    }
+    words = text.slice(5, text.byte_len()).trim()
+    lang = st.pt ? "pt" : "en"
+    line = "{\"cmd\":\"checkpoint\",\"action\":\"" + (undo ? "undo" : "redo") + "\",\"words\":\"" + jsonline.escape(words)
+        + "\",\"thread\":\"" + jsonline.escape(st.ux.hub.thread) + "\",\"workspace\":\"" + jsonline.escape(st.workspace) + "\",\"lang\":\"" + lang + "\"}"
+    _ = proc_write_line(st.harness.handle, line)
+    return true
+}

@@ -1,0 +1,71 @@
+// /repo: extra repository folders of the project; the harness keeps them (tools/agent/repos.ts).
+// The Git view can switch to any of them.
+import { proc_write_line, proc_alive } from @std
+import util from "./util.mika"
+import jsonline from "./jsonline.mika"
+import i18n from "./i18n.mika"
+import worktrees from "./worktrees.mika"
+import { AppState } from "./state.mika"
+
+/// The folder the Git view works on: a selected extra one, else the chat's own.
+pub func string git_dir(st: AppState) {
+    if st.ux.git.repo != "" && st.ux.git.owner == st.workspace { return st.ux.git.repo }
+    return worktrees.chat_dir(st)
+}
+
+pub func bool request(mut st: AppState, action: string, path: string) {
+    h = st.harness.handle
+    if h < 0 || !proc_alive(h) { return false }
+    lang = st.pt ? "pt" : "en"
+    _ = proc_write_line(h, "{\"cmd\":\"repos\",\"action\":\"" + action + "\",\"path\":\"" + jsonline.escape(path)
+        + "\",\"workspace\":\"" + jsonline.escape(st.workspace) + "\",\"lang\":\"" + lang + "\"}")
+    return true
+}
+
+/// `/repo`, `/repo add <folder>` or `/repo remove <folder or name>`; false for anything else.
+pub func bool command(mut st: AppState, text: string) {
+    if text != "/repo" && !text.starts_with("/repo ") { return false }
+    words = text.slice(5, text.byte_len()).trim()
+    mut action = "show"
+    mut path = ""
+    if words == "add" || words.starts_with("add ") {
+        action = "add"
+        path = words.slice(3, words.byte_len()).trim()
+    } else if words == "remove" || words.starts_with("remove ") {
+        action = "remove"
+        path = words.slice(6, words.byte_len()).trim()
+    } else if words != "" && words != "list" {
+        st.message = "/repo add <folder> · /repo remove <folder> · /repo list"
+        return true
+    }
+    if !request(st, action, path) { st.message = i18n.t(st.pt, "The agent process is not running", "O agente não está rodando") }
+    return true
+}
+
+/// The label of the selected repository, for the Git view.
+pub func string label(st: AppState) {
+    dir = git_dir(st)
+    if dir == st.ux.git.repo {
+        parts = dir.replace("\\", "/").split("/")
+        return parts[parts.len() - 1]
+    }
+    return i18n.t(st.pt, "project", "projeto")
+}
+
+/// The next of: the project, then each extra folder.
+pub func void cycle(mut st: AppState) {
+    list = st.ux.git.repos
+    at = util.index_of(list, st.ux.git.repo)
+    st.ux.git.repo = at + 1 < list.len() ? list[at + 1] : ""
+}
+
+/// What the harness said about the list.
+pub func void take(mut st: AppState, workspace: string, note: string, listed: string) {
+    if workspace != st.workspace { return }
+    mut list: Vec<string> = []
+    for line in util.split_lines(listed) { if line != "" { list.push(line) } }
+    st.ux.git.repos = list
+    st.ux.git.owner = workspace
+    if util.index_of(list, st.ux.git.repo) < 0 { st.ux.git.repo = "" }
+    if note != "" { st.message = note }
+}

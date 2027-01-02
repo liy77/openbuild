@@ -1,0 +1,81 @@
+// Themes of the user in ~/.openbuild/themes/*.json, listed after the built-in ones:
+// { "name": "Dracula", "base": "midnight", "colors": { "bg": "#282a36", "accent": "#bd93f9" } }
+import { is_dir, list, read } from @fs
+import { max } from @cmp
+import util from "./util.mika"
+import theme from "./theme.mika"
+import { Palette } from "./theme.mika"
+import grok_theme from "./grok_theme.mika"
+import keymap from "./keymap.mika"
+
+pub class UserTheme {
+    id: string
+    label: string
+    values: Vec<int>
+}
+
+pub func Vec<UserTheme> load(home: string, sep: string) {
+    mut out: Vec<UserTheme> = []
+    dir = home + sep + ".openbuild" + sep + "themes"
+    if !is_dir(dir) { return out }
+    for entry in list(dir) {
+        file = util.file_name(entry)
+        if !file.ends_with(".json") { continue }
+        id = file.slice(0, file.byte_len() - 5).to_lowercase()
+        // A built-in name stays with the built-in theme.
+        if theme.find(id) >= 0 { continue }
+        pairs = keymap.json_pairs(read(dir + sep + file))
+        mut label = id
+        mut base = 0
+        for pair in pairs {
+            at = util.find_sub(pair, "\t")
+            key = pair.slice(0, at)
+            value = pair.slice(at + 1, pair.byte_len())
+            if key == "name" && value != "" { label = value }
+            if key == "base" { base = max(theme.find(value), 0) }
+        }
+        mut values = theme.values_of(base)
+        for pair in pairs {
+            at = util.find_sub(pair, "\t")
+            slot = theme.slot(pair.slice(0, at))
+            color = grok_theme.from_hex(pair.slice(at + 1, pair.byte_len()))
+            if slot >= 0 && color >= 0 { values[slot] = color }
+        }
+        out.push(UserTheme { id: id, label: label, values: values })
+    }
+    return out
+}
+
+/// How many themes there are to choose from.
+pub func int count(mine: Vec<UserTheme>) {
+    return theme.THEMES + mine.len()
+}
+
+/// The number of the theme called `wanted` (id or name), or -1.
+pub func int find(mine: Vec<UserTheme>, wanted: string) {
+    low = wanted.to_lowercase()
+    built = theme.find(low)
+    if built >= 0 { return built }
+    for i in 0..mine.len() {
+        if mine[i].id == low || mine[i].label.to_lowercase() == low { return theme.THEMES + i }
+    }
+    return -1
+}
+
+pub func string id(mine: Vec<UserTheme>, at: int) {
+    return at < theme.THEMES ? theme.id(at) : mine[at - theme.THEMES].id
+}
+
+pub func string name(mine: Vec<UserTheme>, at: int) {
+    return at < theme.THEMES ? theme.name(at) : mine[at - theme.THEMES].label
+}
+
+pub func Palette palette(mine: Vec<UserTheme>, at: int) {
+    return at < theme.THEMES ? theme.of(at) : theme.from_values(mine[at - theme.THEMES].values)
+}
+
+/// Makes theme `at` the one on screen.
+pub func void apply(mine: Vec<UserTheme>, at: int) {
+    if at < theme.THEMES || at >= count(mine) { theme.use_theme(at) }
+    else { theme.use_custom(at - theme.THEMES, mine[at - theme.THEMES].values) }
+}

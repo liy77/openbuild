@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { commandsOf } from "./commands.js";
 import { McpServer, type McpSpec } from "./mcp.js";
 import { home, local, prefs, readJson, savePrefs, writeJson } from "./store.js";
 import type { ToolSpec } from "./tools.js";
@@ -87,12 +88,12 @@ export function scan(root: string) {
       }
     }
   }
-  return { skills, mcp, hooks, plugins };
+  return { skills, mcp, hooks, plugins, commands: commandsOf(root, plugins) };
 }
 
 export function toggle(root: string, id: string) {
   const all = scan(root);
-  const item = [...all.skills, ...all.mcp, ...all.hooks, ...all.plugins].find((i) => i.id === id);
+  const item = [...all.skills, ...all.mcp, ...all.hooks, ...all.plugins, ...all.commands].find((i) => i.id === id);
   if (!item) return;
   const p = prefs();
   p.enabled[id] = !item.on;

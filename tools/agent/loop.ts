@@ -2,16 +2,18 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { toolsFor, execute, describe, diffOf, groupOf, TOOLS, type Mode, type ToolContext, type ToolSpec } from "./tools.js";
 import { runHooks, type Hook } from "./extensions.js";
+import { codeSpec, runScript } from "./codemode.js";
 import { noteHeaders } from "./limits.js";
+import { gate } from "./permissions.js";
 import { estimate, fromAnthropic, fromOpenAI, guessed, type Tokens } from "./usage.js";
 
 export type Events = {
   token(text: string): void;
   tool(line: string): void;
-  /** Devolve false se o usuário negar. */
-  permit(line: string): Promise<boolean>;
-  /** Tokens of one request, also of one that was cut short. */
-  usage(tokens: Tokens): void;
+  /** Devolve false se o usuário negar; "always" vira regra do projeto. */
+  permit(line: string): Promise<boolean | "always">;
+  /** Tokens of one request, also of one that was cut short; `child` marks a child agent's. */
+  usage(tokens: Tokens, child?: boolean): void;
 };
 export type Turn = {
   wire: "openai" | "anthropic";
@@ -29,16 +31,22 @@ export type Turn = {
   allowed?: string[];
   /** Reasoning effort; empty sends nothing. */
   effort?: string;
+  /** Nobody typed the prompt (scheduled): every risky call asks, whatever the mode or rules allow. */
+  unattended?: boolean;
   /** Context window of the model, in tokens. */
   window: number;
+  /** Called before a tool that may change files; `file` is the one it names. */
+  beforeWrite?: (file?: string) => Promise<void>;
+  /** Narrows the tools by name, on top of the mode and `allowed`; child agents inherit it. */
+  only?: (name: string) => boolean;
   extra: { specs: ToolSpec[]; calls: Map<string, (input: any) => Promise<string>>; hooks: Hook[] };
 };
 
 /** As ferramentas próprias mais as das extensões; no modo plano, só leitura. */
 function offered(turn: Turn) {
   const extra = turn.extra.specs.filter((t) => turn.mode !== "plan" || !t.risky);
-  const own = (t: ToolSpec) => t.name === "remember" || !turn.allowed || turn.allowed.includes(groupOf(t.name));
-  return [...toolsFor(turn.mode), ...extra].filter(own);
+  const own = (t: ToolSpec) => t.name === "remember" || t.name === "task" || t.name === "code" || !turn.allowed || turn.allowed.includes(groupOf(t.name));
+  return [...toolsFor(turn.mode), codeSpec, ...extra].filter((t) => own(t) && (turn.only?.(t.name) ?? true));
 }
 
 async function* sse(res: Response) {
@@ -67,6 +75,8 @@ async function post(turn: Turn, headers: Record<string, string>, body: unknown) 
       headers: { "Content-Type": "application/json", ...headers, ...turn.headers },
       body: JSON.stringify(body),
       signal: turn.ctx.signal,
+      // A key never follows a redirect to another address.
+      redirect: "error",
     });
     noteHeaders(turn.url, res.headers);
     if (res.ok) return res;
@@ -87,19 +97,23 @@ function prune(messages: any[], window: number) {
     else if (Array.isArray(m.content)) results.push(...m.content.filter((b: any) => b.type === "tool_result"));
   }
   for (const r of results.slice(0, -3)) {
-    if (String(r.content).length > 200) r.content = "[older tool output removed to save context]";
+    if (Array.isArray(r.content) || String(r.content).length > 200) r.content = "[older tool output removed to save context]";
   }
 }
 
 /** Calls that only read run together; the others keep their order. */
-const READS = new Set(["read_file", "list_dir", "glob", "grep", "web_search", "web_fetch"]);
+const READS = new Set(["read_file", "list_dir", "glob", "grep", "web_search", "web_fetch", "task"]);
 async function useAll<T>(calls: T[], name: (c: T) => string, run: (c: T) => Promise<unknown>) {
   const out: any[] = [];
   let i = 0;
   while (i < calls.length) {
     let j = i + 1;
     if (READS.has(name(calls[i]))) while (j < calls.length && READS.has(name(calls[j]))) j++;
-    out.push(...(await Promise.all(calls.slice(i, j).map(run))));
+    // A stop waits for all of them: nothing keeps working after the turn has ended.
+    for (const r of await Promise.allSettled(calls.slice(i, j).map(run))) {
+      if (r.status === "rejected") throw r.reason;
+      out.push(r.value);
+    }
     i = j;
   }
   return out;
@@ -111,7 +125,7 @@ function outcome(out: string) {
   return `${lines[0].slice(0, 100)}${lines.length > 1 ? `  (+${lines.length - 1} lines)` : ""}`;
 }
 
-async function useTool(turn: Turn, name: string, input: Record<string, any>): Promise<{ out: string; failed: boolean }> {
+async function useTool(turn: Turn, name: string, input: Record<string, any>): Promise<{ out: string; failed: boolean; image?: string; denied?: boolean }> {
   const line = describe(name, input);
   const spec = offered(turn).find((t) => t.name === name);
   let shown = false;
@@ -120,20 +134,27 @@ async function useTool(turn: Turn, name: string, input: Record<string, any>): Pr
     const diff = diffOf(name, input, turn.ctx.root);
     if (diff) turn.events.tool(diff);
     const asks = turn.mode === "ask" || (turn.mode === "edits" && groupOf(name) !== "write");
-    if (spec.risky && asks && !(await turn.events.permit(line))) {
+    // The project's permission rules have the last word over the mode.
+    const refused = await gate(turn.events, turn.ctx.signal, turn.ctx.root, name, input, !!spec.risky && (asks || !!turn.unattended), line, turn.unattended);
+    if (refused) {
       turn.events.tool(`● ${line}`);
       turn.events.tool("  ⎿ denied");
-      return { out: "The user denied this call.", failed: true };
+      return { out: refused, failed: true, denied: true };
     }
     // What changes things shows before it runs; reads, which run together, show with their result.
-    if (spec.risky) { turn.events.tool(`● ${line}`); shown = true; }
+    if (spec.risky || name === "code") { turn.events.tool(`● ${line}`); shown = true; }
+    // The checkpoint of the turn is taken before the first thing that may change files.
+    // Acting on a web page changes no file of the project.
+    if (spec.risky && !name.startsWith("browser_")) await turn.beforeWrite?.(name === "edit_file" || name === "write_file" ? String(input.path) : undefined);
     await runHooks(turn.extra.hooks, "PreToolUse", name, input, turn.ctx.root);
     const call = turn.extra.calls.get(name);
-    const out = call ? await call(input) : await execute(name, input, turn.ctx);
+    // A script's calls come back through here, so each one meets the same gate, checkpoint and hooks.
+    const out = name === "code" ? await runScript(input, offered(turn).map((t) => t.name), turn.ctx.signal, (tool, args) => useTool(turn, tool, args))
+      : call ? await call(input) : await execute(name, input, turn.ctx);
     await runHooks(turn.extra.hooks, "PostToolUse", name, input, turn.ctx.root);
     if (!shown) turn.events.tool(`● ${line}`);
     turn.events.tool(`  ⎿ ${outcome(out)}`);
-    return { out, failed: false };
+    return { out, failed: false, image: spec.image?.() };
   } catch (e) {
     if (turn.ctx.signal.aborted) throw e;
     const message = (e as Error).message;
@@ -148,7 +169,7 @@ async function openai(turn: Turn) {
   const tools = offered(turn).map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
   for (let step = 0; step < turn.maxSteps; step++) {
     prune(messages, turn.window);
-    const res = await post(turn, { Authorization: `Bearer ${turn.apiKey}` }, { model: turn.model, messages, ...(tools.length ? { tools } : {}), ...(turn.effort ? { reasoning_effort: turn.effort } : {}), stream: true, stream_options: { include_usage: true } });
+    const res = await post(turn, turn.apiKey ? { Authorization: `Bearer ${turn.apiKey}` } : {}, { model: turn.model, messages, ...(tools.length ? { tools } : {}), ...(turn.effort ? { reasoning_effort: turn.effort } : {}), stream: true, stream_options: { include_usage: true } });
     let reported: any = null;
     let content = "";
     const calls: { id: string; type: "function"; function: { name: string; arguments: string } }[] = [];
@@ -239,7 +260,8 @@ async function anthropic(turn: Turn) {
     messages.push({ role: "assistant", content });
     const results = await useAll(content.filter((b) => b.type === "tool_use"), (c) => c.name, async (call) => {
       const r = bad.has(call.id) ? { out: "error: input is not valid JSON", failed: true } : await useTool(turn, call.name, call.input);
-      return { type: "tool_result", tool_use_id: call.id, content: r.out, is_error: r.failed };
+      const seen = "image" in r && r.image ? [{ type: "text", text: r.out }, { type: "image", source: { type: "base64", media_type: "image/png", data: r.image } }] : r.out;
+      return { type: "tool_result", tool_use_id: call.id, content: seen, is_error: r.failed };
     });
     messages.push({ role: "user", content: results });
     turn.events.token("\n");

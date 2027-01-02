@@ -1,0 +1,204 @@
+// Conversations: rename, pin, delete, fork, edit a prompt, search and export.
+// The harness changes the saved ones (tools/agent/sessions.ts).
+import { proc_write_line, proc_alive } from @std
+import jsonline from "./jsonline.mika"
+import util from "./util.mika"
+import i18n from "./i18n.mika"
+import field from "./field.mika"
+import chat from "./chat.mika"
+import { AppState } from "./state.mika"
+
+pub class State {
+    /// The prompt being edited, counting from 1; 0 is none.
+    editing: int
+    /// "revert", "revert force" or nothing.
+    how: string
+    /// The conversation the edit belongs to.
+    thread: string
+    /// What /find is looking for, in lower case.
+    query: string
+    /// Which match is on screen, counting from the newest.
+    hit: int
+}
+
+pub func State sessions_blank() {
+    return State { editing: 0, how: "", thread: "", query: "", hit: 0 }
+}
+
+func void session_write(mut st: AppState, action: string, value: string, number: int, text: string) {
+    h = st.harness.handle
+    if h < 0 || !proc_alive(h) {
+        st.message = i18n.t(st.pt, "The agent process is not running", "O agente não está rodando")
+        return
+    }
+    _ = proc_write_line(h, "{\"cmd\":\"session\",\"action\":\"" + action + "\",\"value\":\"" + jsonline.escape(value) + "\",\"number\":${number}"
+        + ",\"text\":\"" + jsonline.escape(text) + "\",\"thread\":\"" + jsonline.escape(st.ux.hub.thread)
+        + "\",\"workspace\":\"" + jsonline.escape(st.workspace) + "\",\"lang\":\"" + (st.pt ? "pt" : "en") + "\"}")
+}
+
+/// The text of the `number`-th prompt on screen, or of the last one for 0; "" when there is none.
+func string prompt_text(messages: Vec<chat.Message>, number: int) {
+    mut seen = 0
+    mut last = ""
+    for m in messages {
+        if m.role != "user" { continue }
+        seen += 1
+        last = m.text
+        if seen == number { return m.text }
+    }
+    return number == 0 ? last : ""
+}
+
+func int prompts(messages: Vec<chat.Message>) {
+    mut seen = 0
+    for m in messages {
+        if m.role == "user" { seen += 1 }
+    }
+    return seen
+}
+
+/// `/edit [number] [revert] [force]`: the old words go back to the box, and Enter replaces them.
+func void start_edit(mut st: AppState, words: string) {
+    if st.thinking {
+        st.message = i18n.t(st.pt, "Wait for the answer or press Esc", "Espere a resposta ou aperte Esc")
+        return
+    }
+    mut number = 0
+    mut how = ""
+    for word in words.split(" ") {
+        if word == "revert" || word == "force" { how = how == "" ? word : how + " " + word }
+        else if word != "" { number = max(util.to_int(word), -1) }
+    }
+    if number == 0 { number = prompts(st.messages) }
+    old = number > 0 ? prompt_text(st.messages, number) : ""
+    if old == "" {
+        st.message = i18n.t(st.pt, "There is no prompt with that number", "Não há pedido com esse número")
+        return
+    }
+    st.ux.sess.editing = number
+    st.ux.sess.how = how
+    st.ux.sess.thread = st.ux.hub.thread
+    field.clear(st.chat)
+    field.insert(st.chat, old)
+    reverts = how.contains("revert")
+    st.message = i18n.t(st.pt,
+        "Editing #${number} · Enter resends from there" + (reverts ? " and reverts the files" : " (/edit ${number} revert also reverts files)") + " · Esc cancels",
+        "Editando #${number} · Enter reenvia daí" + (reverts ? " e reverte os arquivos" : " (/edit ${number} revert também reverte arquivos)") + " · Esc cancela")
+}
+
+pub func bool editing_prompt(st: AppState) {
+    return st.ux.sess.editing > 0 && st.ux.sess.thread == st.ux.hub.thread
+}
+
+pub func void cancel_edit(mut st: AppState) {
+    st.ux.sess.editing = 0
+    field.clear(st.chat)
+    st.message = i18n.t(st.pt, "Edit cancelled", "Edição cancelada")
+}
+
+/// Enter while a prompt is being edited; false sends `text` as a new message.
+pub func bool submit_edit(mut st: AppState, text: string) {
+    if !editing_prompt(st) { return false }
+    number = st.ux.sess.editing
+    st.ux.sess.editing = 0
+    session_write(st, "edit", st.ux.sess.how, number, text)
+    return true
+}
+
+/// The management commands; false for anything else.
+pub func bool session_command(mut st: AppState, text: string) {
+    mut end = util.find_sub(text, " ")
+    if end < 0 { end = text.byte_len() }
+    name = text.slice(0, end)
+    rest = text.slice(end, text.byte_len()).trim()
+    if name == "/find" { find_in_chat(st, rest) }
+    else if name == "/edit" { start_edit(st, rest) }
+    else if name == "/rename" { session_write(st, "rename", rest, 0, "") }
+    else if name == "/pin" { session_write(st, "pin", "", 0, "") }
+    else if name == "/export" { session_write(st, "export", rest, 0, "") }
+    else if name == "/fork" {
+        number = rest == "" ? 0 : util.to_int(rest)
+        if rest != "" && number <= 0 { st.message = i18n.t(st.pt, "Use /fork or /fork 2", "Use /fork ou /fork 2") }
+        else { session_write(st, "fork", "", number, "") }
+    } else { return false }
+    return true
+}
+
+/// Rename or pin a chat of the sidebar, which need not be the one on screen.
+pub func void pin_chat(mut st: AppState, id: string) {
+    shown = st.ux.hub.thread
+    st.ux.hub.thread = id
+    session_write(st, "pin", "", 0, "")
+    st.ux.hub.thread = shown
+}
+
+/// `/rename` with the current name filled in.
+pub func void offer_rename(mut st: AppState, title: string) {
+    field.clear(st.chat)
+    field.insert(st.chat, "/rename " + (title.starts_with("★ ") ? title.slice("★ ".byte_len(), title.byte_len()) : title))
+}
+
+/// One palette entry for every saved conversation.
+pub func Vec<string> session_entries(st: AppState) {
+    mut out: Vec<string> = []
+    for row in util.split_lines(st.harness.hub_chats) {
+        at = util.find_sub(row, "¦")
+        if at < 0 { continue }
+        out.push("> chat: " + row.slice(at + 2, row.byte_len()) + "  [" + row.slice(0, at) + "]")
+    }
+    return out
+}
+
+/// The conversation id of a palette entry built above, or "".
+pub func string session_chosen(entry: string) {
+    if !util.starts_with(entry, "> chat: ") || !util.ends_with(entry, "]") { return "" }
+    mut at = entry.byte_len() - 1
+    while at > 0 && entry.byte_at(at) != 91 { at -= 1 }
+    return entry.slice(at + 1, entry.byte_len() - 1)
+}
+
+func void find_in_chat(mut st: AppState, words: string) {
+    if words != "" {
+        st.ux.sess.query = words.to_lowercase()
+        st.ux.sess.hit = 0
+    } else if st.ux.sess.query != "" {
+        st.ux.sess.hit += 1
+    } else {
+        st.message = i18n.t(st.pt, "Use /find words", "Use /find palavras")
+        return
+    }
+    st.ux.sess.thread = st.ux.hub.thread
+}
+
+/// Whether a search was asked for and the screen has to move to it.
+pub func bool searching(st: AppState) {
+    return st.ux.sess.query != ""
+}
+
+/// Scrolls to the match asked for; `lines` are the transcript as drawn, `visible` how many fit.
+pub func void show_hit(mut st: AppState, lines: Vec<chat.Line>, visible: int) {
+    query = st.ux.sess.query
+    mut found: Vec<int> = []
+    for i in 0..lines.len() {
+        if lines[i].text.to_lowercase().contains(query) { found.push(i) }
+    }
+    if found.len() == 0 {
+        st.ux.sess.query = ""
+        st.message = i18n.t(st.pt, "Not found: ", "Não encontrado: ") + query
+        return
+    }
+    // Newest first; past the oldest it starts over.
+    n = st.ux.sess.hit % found.len()
+    at = found[found.len() - 1 - n]
+    st.chat_scroll = util.bound(lines.len() - visible - at + visible / 2, 0, max(lines.len() - visible, 0))
+    st.message = "${n + 1}/${found.len()} · " + i18n.t(st.pt, "F3 or /find: older · Esc clears", "F3 ou /find: anterior · Esc limpa")
+}
+
+test "prompts are counted and palette entries give back their id" {
+    mut list: Vec<chat.Message> = []
+    list.push(chat.Message { role: "user", who: "You", text: "one", images: "", bot: "" })
+    list.push(chat.Message { role: "assistant", who: "A", text: "ok", images: "", bot: "" })
+    list.push(chat.Message { role: "user", who: "You", text: "two", images: "", bot: "" })
+    assert prompts(list) == 2 && prompt_text(list, 0) == "two" && prompt_text(list, 1) == "one" && prompt_text(list, 3) == ""
+    assert session_chosen("> chat: a [b] c  [t12]") == "t12" && session_chosen("> Quit") == ""
+}

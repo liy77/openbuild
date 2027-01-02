@@ -1,3 +1,5 @@
+import worktrees from "./worktrees.mika"
+import repos from "./repos.mika"
 import platform from "./platform.mika"
 import { env } from @std
 import { list, is_dir, read } from @fs
@@ -103,7 +105,7 @@ pub func void collect_files(mut out: Vec<string>, root: string, prefix: string, 
 }
 
 pub func void refresh_git(mut st: AppState) {
-    cwd = st.workspace
+    cwd = repos.git_dir(st)
     st.git_paths = []
     st.git_codes = []
     st.git_branch = ""
@@ -120,6 +122,8 @@ pub func void refresh_git(mut st: AppState) {
         mut rel = line.slice(3, line.byte_len()).trim()
         arrow = util.find_sub(rel, " -> ")
         if arrow >= 0 { rel = rel.slice(arrow + 4, rel.byte_len()) }
+        // Git puts quotes around names with spaces.
+        if rel.byte_len() > 1 && util.starts_with(rel, "\"") && util.ends_with(rel, "\"") { rel = rel.slice(1, rel.byte_len() - 1) }
         if util.starts_with(rel, prefix) { rel = rel.slice(prefix.byte_len(), rel.byte_len()) }
         code = line.slice(0, 2).trim()
         st.git_paths.push(cwd + platform.sep() + rel.replace("/", platform.sep()))
@@ -157,7 +161,7 @@ pub func void refresh_search(mut st: AppState) {
 pub func void show_diff(mut st: AppState, entry: string) {
     if entry.byte_len() < 4 { return }
     rel = entry.slice(3, entry.byte_len()).trim()
-    mut raw = shell.capture("git", ["-C", st.workspace, "diff", "HEAD", "--", rel], 6000)
+    mut raw = shell.capture("git", ["-C", repos.git_dir(st), "diff", "HEAD", "--", rel], 6000)
     if raw == "" { raw = i18n.t(st.pt, "(no diff: new or unchanged file)", "(sem diff: arquivo novo ou sem mudança)") }
     mut lines: Vec<string> = []
     lines.push(i18n.t(st.pt, "← back   ", "← voltar   ") + rel)
@@ -167,7 +171,8 @@ pub func void show_diff(mut st: AppState, entry: string) {
 }
 
 pub func void refresh_connections(mut st: AppState) {
-    wsl = shell.first_line(shell.capture("wsl", ["-l", "-v"], 4000))
+    // wsl.exe writes UTF-16: without the zero bytes the line reads as plain text.
+    wsl = shell.first_line(shell.capture("wsl", ["-l", "-v"], 4000).replace("\0", "")).trim()
     if wsl == "" { st.wsl_line = i18n.t(st.pt, "WSL · unavailable", "WSL · indisponível") }
     else { st.wsl_line = "WSL · " + util.clip_ascii(wsl, 50) }
     dock = shell.first_line(shell.capture("docker", ["ps", "--format", "{{.Names}}"], 4000))
@@ -281,6 +286,7 @@ pub func void close_tab(mut st: AppState, path: string) {
 
 pub func string agent_name(st: AppState) {
     if st.ux.hub.bot.starts_with("room:") { return room_name(st, st.ux.hub.bot) }
+    if st.ux.hub.bot.starts_with("agent:") { return st.ux.hub.bot.slice(6, st.ux.hub.bot.byte_len()) }
     at = hubstate.bot_at(st.ux.hub, st.ux.hub.bot)
     if at >= 0 { return st.ux.hub.bots[at].name }
     if st.catalog.labels.len() == 0 { return "Agent" }
@@ -329,6 +335,12 @@ pub func void sync_run(mut st: AppState) {
 
 pub func void harness_tick(mut st: AppState) {
     chat_session.drain(st.harness, 64)
+    if st.harness.reverted {
+        st.harness.reverted = false
+        reload_open(st)
+        refresh_files(st)
+        refresh_git(st)
+    }
     // Turns of a room enter the conversation as each bot finishes.
     for t in st.harness.spoken {
         if t.thread == st.ux.hub.thread {

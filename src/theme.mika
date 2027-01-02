@@ -1,12 +1,27 @@
 // Temas do OpenBuild: cores da interface e do código, como ints RGB. O tema em
 // uso é um número, para a paleta sair pronta em qualquer ponto do desenho.
 import { Terminal } from @terminal
+import { max } from @cmp
 
-pub const THEMES: int = 9
+/// Built-in themes; the ones of the user are numbered from here on.
+pub const THEMES: int = 12
 /// O tema que não pinta nada: fundo e texto são os do terminal.
 const TERMINAL: int = 8
 
 static mut CURRENT: int = 0
+// The colors of the user theme on screen, two per static (only scalars may change).
+static mut U0: int = 0
+static mut U1: int = 0
+static mut U2: int = 0
+static mut U3: int = 0
+static mut U4: int = 0
+static mut U5: int = 0
+static mut U6: int = 0
+static mut U7: int = 0
+static mut U8: int = 0
+static mut U9: int = 0
+static mut U10: int = 0
+static mut U11: int = 0
 
 pub class Palette {
     bg: int
@@ -41,16 +56,19 @@ pub class Palette {
 }
 
 pub func string id(theme: int) {
-    return ["midnight", "graphite", "nord", "violet", "ember", "forest", "paper", "dawn", "terminal"][theme % THEMES]
+    return ["midnight", "graphite", "nord", "violet", "ember", "forest", "paper", "dawn", "terminal", "contrast", "solarized", "rose"][theme % THEMES]
 }
 
 pub func string name(theme: int) {
-    return ["Midnight", "Graphite", "Nord", "Violet", "Ember", "Forest", "Paper", "Dawn", "Terminal"][theme % THEMES]
+    return ["Midnight", "Graphite", "Nord", "Violet", "Ember", "Forest", "Paper", "Dawn", "Terminal", "Contrast", "Solarized", "Rosé"][theme % THEMES]
 }
 
 pub func bool light(theme: int) {
-    k = theme % THEMES
-    return k == 6 || k == 7
+    if theme >= THEMES {
+        bg = of(theme).bg - 16777216
+        return bg >= 0 && (bg / 65536) * 3 + (bg / 256 % 256) * 6 + bg % 256 > 1400
+    }
+    return theme == 6 || theme == 7
 }
 
 /// O número do tema chamado `wanted`, ou -1.
@@ -69,14 +87,68 @@ pub func void use_theme(theme: int) {
     CURRENT = ((theme % THEMES) + THEMES) % THEMES
 }
 
+func int packed(a: int, b: int) {
+    return max(a, 0) * 33554432 + max(b, 0)
+}
+
+/// Shows the user theme `slot`, made of the 24 colors in `v`.
+pub func void use_custom(slot: int, v: Vec<int>) {
+    U0 = packed(v[0], v[1])
+    U1 = packed(v[2], v[3])
+    U2 = packed(v[4], v[5])
+    U3 = packed(v[6], v[7])
+    U4 = packed(v[8], v[9])
+    U5 = packed(v[10], v[11])
+    U6 = packed(v[12], v[13])
+    U7 = packed(v[14], v[15])
+    U8 = packed(v[16], v[17])
+    U9 = packed(v[18], v[19])
+    U10 = packed(v[20], v[21])
+    U11 = packed(v[22], v[23])
+    CURRENT = THEMES + slot
+}
+
+func int stored(at: int) {
+    pair = at / 2
+    mut both = 0
+    both = packed_at(pair)
+    c = at % 2 == 0 ? both / 33554432 : both % 33554432
+    return c == 0 ? -1 : c
+}
+
+func int packed_at(pair: int) {
+    if pair == 0 { return U0 }
+    if pair == 1 { return U1 }
+    if pair == 2 { return U2 }
+    if pair == 3 { return U3 }
+    if pair == 4 { return U4 }
+    if pair == 5 { return U5 }
+    if pair == 6 { return U6 }
+    if pair == 7 { return U7 }
+    if pair == 8 { return U8 }
+    if pair == 9 { return U9 }
+    if pair == 10 { return U10 }
+    return U11
+}
+
+/// The place of a color in the list of 24, by the name used in theme files; -1 if unknown.
+pub func int slot(key: string) {
+    names = ["bg", "panel", "border", "text", "muted", "accent", "mocida", "ok", "warn", "err", "banner_fg", "banner_bg",
+        "hover", "select", "line", "guide", "gutter", "keyword", "string", "comment", "number", "plain", "function", "type"]
+    for i in 0..names.len() {
+        if names[i] == key { return i }
+    }
+    return -1
+}
+
 /// Troca o fundo, o texto e o cursor padrão do terminal (OSC 10, 11 e 12). Sai
 /// por `print`: o `Terminal.write` troca os caracteres de controle por texto.
 pub func void paint_terminal(term: Terminal) {
-    if CURRENT == TERMINAL {
+    p = of(CURRENT)
+    if p.bg < 0 {
         restore_terminal(term)
         return
     }
-    p = of(CURRENT)
     _ = term.flush()
     print("\x1b]11;" + hex(p.bg) + "\x1b\\\x1b]10;" + hex(p.text) + "\x1b\\\x1b]12;" + hex(p.accent) + "\x1b\\")
 }
@@ -107,6 +179,9 @@ func string colors(theme: int) {
     if theme == 5 { return "0f1a17 172621 2f453c dcefe6 7f9c90 5fd7a7 a8c66c 7ee08a e8c66a f07f78 eafaf2 16302a 1f352e 24503f 152520 2a4037 557064 5fd7a7 d4e38a 6b857a c9a7f0 dcefe6 74c7ec e8c66a" }
     if theme == 6 { return "fafafa f0f0f2 d4d4d8 1f2024 6b6d76 2f62e0 7c3aed 15803d a16207 c42b2b 18181b e8e8ec e8e8ec d3defb f1f1f4 dcdce0 8d8d95 2f62e0 15803d 81838b 7c3aed 1f2024 0e7490 a16207" }
     if theme == 7 { return "fdf6e3 f3ead2 d9ceb2 3f4d52 647375 207bbb 8a5cc2 5c8207 8d751d cb4b16 073642 eee8d5 eee8d5 ddd6c0 f6efdc e0d8c0 8b8c7e 2c7db6 5c8207 768486 8a5cc2 3f4d52 318480 8d751d" }
+    if theme == 9 { return "000000 0a0a0a 8a8a8a ffffff c8c8c8 ffd700 ff9cff 5cff5c ffd700 ff5c5c ffffff 1c1c1c 303030 0047ab 161616 5a5a5a a8a8a8 6cc7ff 9dff9d b8b8b8 ff9cff ffffff 5cf2f2 ffd700" }
+    if theme == 10 { return "002b36 073642 586e75 c3cccc 839496 268bd2 6c71c4 859900 b58900 dc322f fdf6e3 073642 0a3f4c 14505f 05313d 24525d 586e75 859900 2aa198 657b83 d33682 c3cccc 268bd2 b58900" }
+    if theme == 11 { return "191724 1f1d2e 403d52 e0def4 908caa ebbcba c4a7e7 9ccfd8 f6c177 eb6f92 e0def4 26233a 26233a 403d52 211f30 312f44 6e6a86 31748f f6c177 7d7998 c4a7e7 e0def4 ebbcba 9ccfd8" }
     return "14171f 1e2127 373e4e e6ecf8 8291af 73d4ff b48cff 5fdc9b ffc85a ff6969 ebf2ff 1c2a48 2d2f3a 26375a 1e2532 333a4c 636d7f 81a1c1 a3be8c 8597bc b48ead d8dee9 88c0d0 ebcb8b"
 }
 
@@ -130,9 +205,14 @@ func Palette plain_palette() {
     }
 }
 
-pub func Palette of(theme: int) {
+/// The 24 colors of a built-in theme, in the order of `slot`.
+pub func Vec<int> values_of(theme: int) {
     t = ((theme % THEMES) + THEMES) % THEMES
-    if t == TERMINAL { return plain_palette() }
+    if t == TERMINAL {
+        p = plain_palette()
+        return [p.bg, p.panel, p.border, p.text, p.muted, p.accent, p.mocida, p.ok, p.warn, p.err, p.banner_fg, p.banner_bg,
+            p.hover, p.select, p.line, p.guide, p.gutter, p.kw, p.str, p.comment, p.number, p.plain, p.func_name, p.type_name]
+    }
     raw = colors(t)
     mut c: Vec<int> = []
     for i in 0..24 {
@@ -141,6 +221,10 @@ pub func Palette of(theme: int) {
         for k in 0..6 { v = v * 16 + digit(raw.byte_at(at + k)) }
         c.push(16777216 + v)
     }
+    return c
+}
+
+pub func Palette from_values(c: Vec<int>) {
     return Palette {
         bg: c[0], panel: c[1], border: c[2], text: c[3], muted: c[4], accent: c[5],
         mikasa: c[9], mocida: c[6], ok: c[7], warn: c[8], err: c[9], banner_fg: c[10], banner_bg: c[11],
@@ -149,8 +233,29 @@ pub func Palette of(theme: int) {
     }
 }
 
+/// A built-in theme, or (from THEMES on) the user theme on screen.
+pub func Palette of(theme: int) {
+    if theme >= THEMES {
+        mut v: Vec<int> = []
+        for i in 0..24 { v.push(stored(i)) }
+        return from_values(v)
+    }
+    if ((theme % THEMES) + THEMES) % THEMES == TERMINAL { return plain_palette() }
+    return from_values(values_of(theme))
+}
+
+test "a user theme keeps its colors" {
+    mut v = values_of(0)
+    v[0] = 16777216
+    v[5] = -1
+    use_custom(1, v)
+    assert active() == THEMES + 1 && Palette::current().bg == 16777216 && Palette::current().accent == -1
+    use_theme(0)
+}
+
 test "every theme has all its colors" {
-    for i in 0..TERMINAL {
+    for i in 0..THEMES {
+        if i == TERMINAL { continue }
         assert colors(i).byte_len() == 24 * 7 - 1, "theme ${i}"
         assert find(id(i)) == i
     }

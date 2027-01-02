@@ -1,0 +1,26 @@
+// Scheduled prompts: each opens a new chat in the background, leaving the screen as it is.
+import jsonline from "./jsonline.mika"
+import chat_session from "./chat_session.mika"
+import providers from "./providers.mika"
+import i18n from "./i18n.mika"
+import { AppState } from "./state.mika"
+
+pub func void automations_tick(mut st: AppState) {
+    // The provider is only known once the catalog arrived.
+    if st.harness.fired.len() == 0 || st.catalog.ids.len() == 0 { return }
+    for line in st.harness.fired {
+        thread = chat_session.parse_json_string(line, "thread")
+        name = chat_session.parse_json_string(line, "name")
+        prompt = chat_session.parse_json_string(line, "prompt")
+        workspace = chat_session.parse_json_string(line, "workspace")
+        if thread == "" || prompt == "" { continue }
+        pi = providers.clamp_index(st.provider_sel, st.catalog.ids.len())
+        models = providers.models_for(st.catalog, pi)
+        model = models.len() == 0 ? "default" : models[providers.clamp_index(st.model_sel, models.len())]
+        saved = jsonline.saved("user", name, prompt, "", "")
+        chat_session.hub(st.harness, "save", thread, "", "", "", workspace, saved)
+        chat_session.send_chat(st.harness, st.catalog.ids[pi], model, workspace, "", "Agent", thread, false, jsonline.message("user", prompt, ""))
+        st.message = i18n.t(st.pt, "Scheduled chat started: ", "Conversa agendada iniciada: ") + name
+    }
+    st.harness.fired = []
+}

@@ -1,0 +1,281 @@
+// Actions of the Git view. The harness (tools/agent/git.ts) runs git and gh.
+// Commit, push and pull request show a plan and wait for Ctrl+Y or a click.
+import { Key } from @terminal
+import { proc_write_line, proc_alive } from @std
+import util from "./util.mika"
+import jsonline from "./jsonline.mika"
+import i18n from "./i18n.mika"
+import icons from "./icons.mika"
+import field from "./field.mika"
+import clipboard from "./clipboard.mika"
+import chat_session from "./chat_session.mika"
+import data from "./data.mika"
+import repos from "./repos.mika"
+import worktrees from "./worktrees.mika"
+import { AppState } from "./state.mika"
+
+pub class State {
+    sel: int
+    top: int
+    /// "" (the list), "commit" or "pr": the operation being typed or confirmed.
+    op: string
+    message: field.Field
+    plan: Vec<string>
+    token: string
+    busy: bool
+    note: string
+    /// The extra folder shown ("" is the project), those the user added, and for which project.
+    repo: string
+    repos: Vec<string>
+    owner: string
+}
+
+pub class Row {
+    key: string
+    text: string
+}
+
+pub func State blank() {
+    return State { sel: 1, top: 0, op: "", message: field.empty(), plan: [], token: "", busy: false, note: "", repo: "", repos: [], owner: "" }
+}
+
+/// Leaves any typing or confirmation behind: nothing stays armed after leaving the view.
+pub func void reset(mut st: AppState) {
+    st.ux.git.op = ""
+    st.ux.git.plan = []
+    st.ux.git.token = ""
+    st.ux.git.note = ""
+    field.clear(st.ux.git.message)
+}
+
+func void write(mut st: AppState, action: string, op: string, path: string) {
+    h = st.harness.handle
+    if h < 0 || !proc_alive(h) {
+        st.message = i18n.t(st.pt, "The agent process is not running", "O agente não está rodando")
+        return
+    }
+    st.ux.git.busy = true
+    st.ux.git.note = ""
+    lang = st.pt ? "pt" : "en"
+    _ = proc_write_line(h, "{\"cmd\":\"git\",\"action\":\"" + action + "\",\"op\":\"" + op + "\",\"path\":\"" + jsonline.escape(path)
+        + "\",\"message\":\"" + jsonline.escape(st.ux.git.message.text) + "\",\"token\":\"" + jsonline.escape(st.ux.git.token)
+        + "\",\"repo\":\"" + jsonline.escape(st.ux.git.owner == st.workspace ? st.ux.git.repo : "")
+        + "\",\"workspace\":\"" + jsonline.escape(worktrees.chat_dir(st)) + "\",\"lang\":\"" + lang + "\"}")
+}
+
+pub func bool staged(entry: string) {
+    if entry.byte_len() < 4 { return false }
+    x = entry.byte_at(0)
+    return x != 32 && x != 63
+}
+
+/// The rows of the view, before scrolling.
+func Vec<Row> all_rows(st: AppState) {
+    pt = st.pt
+    mut out: Vec<Row> = []
+    if st.ux.git.repos.len() > 0 && st.ux.git.op == "" {
+        out.push(Row { key: "repo", text: i18n.t(pt, "▸ Repository: ", "▸ Repositório: ") + repos.label(st) + "  (n)" })
+    }
+    if st.git_branch == "" {
+        out.push(Row { key: "", text: "Git" })
+        for g in st.git_status { out.push(Row { key: "", text: g }) }
+        return out
+    }
+    g = st.ux.git
+    out.push(Row { key: "", text: icons.branch(st.nerd) + st.git_branch })
+    if g.busy { out.push(Row { key: "", text: i18n.t(pt, "Working…", "Executando…") }) }
+    else { out.push(Row { key: "", text: g.note }) }
+    if g.op != "" {
+        if g.plan.len() > 0 {
+            for line in g.plan { out.push(Row { key: "", text: line }) }
+            out.push(Row { key: "", text: "" })
+            out.push(Row { key: "yes", text: i18n.t(pt, "▸ Confirm  ^Y", "▸ Confirmar  ^Y") })
+        } else {
+            out.push(Row { key: "", text: g.op == "pr" ? i18n.t(pt, "Pull request title:", "Título do pull request:") : i18n.t(pt, "Commit message:", "Mensagem do commit:") })
+            text = g.message.text
+            at = g.message.cursor
+            out.push(Row { key: "", text: "> " + text.slice(0, at) + "▏" + text.slice(at, text.byte_len()) })
+            out.push(Row { key: "review", text: i18n.t(pt, "▸ Review  Enter", "▸ Revisar  Enter") })
+        }
+        out.push(Row { key: "cancel", text: i18n.t(pt, "▸ Cancel  Esc", "▸ Cancelar  Esc") })
+        return out
+    }
+    out.push(Row { key: "commit", text: i18n.t(pt, "▸ Commit staged changes…  (c)", "▸ Commit do que está no stage…  (c)") })
+    out.push(Row { key: "push", text: i18n.t(pt, "▸ Push…  (p)", "▸ Enviar (push)…  (p)") })
+    out.push(Row { key: "pr", text: i18n.t(pt, "▸ Open pull request…  (r)", "▸ Abrir pull request…  (r)") })
+    out.push(Row { key: "all", text: i18n.t(pt, "▸ Stage all  (a)   ", "▸ Tudo no stage  (a)   ") })
+    out.push(Row { key: "none", text: i18n.t(pt, "▸ Unstage all  (u)", "▸ Tirar tudo do stage  (u)") })
+    out.push(Row { key: "", text: i18n.t(pt, "Space or click on [ ] stages a file; Enter or click on the name shows its diff", "Espaço ou clique em [ ] põe no stage; Enter ou clique no nome mostra o diff") })
+    if st.git_paths.len() == 0 {
+        for line in st.git_status { out.push(Row { key: "", text: line }) }
+        return out
+    }
+    for i in 0..st.git_status.len() {
+        entry = st.git_status[i]
+        out.push(Row { key: "file:${i}", text: (staged(entry) ? "[x] " : "[ ] ") + entry })
+    }
+    return out
+}
+
+/// What is on screen: the list scrolls so the selected row stays visible.
+pub func Vec<Row> rows(st: AppState) {
+    full = all_rows(st)
+    mut top = 0
+    if st.ux.git.op == "" { top = max(min(st.ux.git.top, full.len() - 1), 0) }
+    mut out: Vec<Row> = []
+    for i in top..full.len() { out.push(full[i]) }
+    return out
+}
+
+pub func Vec<string> lines(st: AppState) {
+    mut out: Vec<string> = []
+    for row in rows(st) { out.push(row.text) }
+    return out
+}
+
+pub func bool selected(st: AppState, at: int) {
+    return st.ux.git.op == "" && at > 0 && at == st.ux.git.sel - st.ux.git.top
+}
+
+func void select(mut st: AppState, delta: int) {
+    full = all_rows(st)
+    mut at = st.ux.git.sel + delta
+    while at >= 0 && at < full.len() {
+        if full[at].key != "" { break }
+        at += delta
+    }
+    if at < 0 || at >= full.len() { return }
+    st.ux.git.sel = at
+    if at < st.ux.git.top + 1 { st.ux.git.top = max(at - 8, 0) }
+    if at >= st.ux.git.top + st.body_rows { st.ux.git.top = at - st.body_rows + 1 }
+}
+
+func void toggle(mut st: AppState, index: int) {
+    if index < 0 || index >= st.git_status.len() || st.git_status[index].byte_len() < 4 { return }
+    entry = st.git_status[index]
+    // Partly staged (index and working tree) goes fully into the stage first.
+    full = staged(entry) && entry.byte_at(1) == 32
+    write(st, full ? "unstage" : "stage", "", entry.slice(3, entry.byte_len()))
+}
+
+func void start(mut st: AppState, op: string) {
+    if st.git_branch == "" { return }
+    st.ux.git.op = op
+    st.ux.git.plan = []
+    st.ux.git.token = ""
+    st.ux.git.note = ""
+    field.clear(st.ux.git.message)
+    if op == "push" { write(st, "plan", op, "") }
+}
+
+func void switch_repo(mut st: AppState) {
+    repos.cycle(st)
+    reset(st)
+    st.diff = []
+    st.ux.git.sel = 0
+    st.ux.git.top = 0
+    data.refresh_git(st)
+}
+
+/// Runs the row with this key; on a file, the mark stages and the name opens the diff.
+pub func void activate(mut st: AppState, key: string, on_mark: bool) {
+    if st.ux.git.busy { return }
+    if key == "repo" { switch_repo(st) }
+    else if key == "commit" || key == "push" || key == "pr" { start(st, key) }
+    else if key == "all" { write(st, "stageAll", "", "") }
+    else if key == "none" { write(st, "unstageAll", "", "") }
+    else if key == "cancel" { reset(st) }
+    else if key == "review" { write(st, "plan", st.ux.git.op, "") }
+    else if key == "yes" && st.ux.git.token != "" { write(st, "run", st.ux.git.op, "") }
+    else if util.starts_with(key, "file:") {
+        index = util.to_int(key.slice(5, key.byte_len()))
+        if on_mark { toggle(st, index) }
+        else if index < st.git_status.len() { data.show_diff(st, st.git_status[index]) }
+    }
+}
+
+/// A click on visible row `at`, `col` columns into the view.
+pub func void click(mut st: AppState, at: int, col: int) {
+    shown = rows(st)
+    if at < 0 || at >= shown.len() { return }
+    if shown[at].key != "" && st.ux.git.op == "" { st.ux.git.sel = at + st.ux.git.top }
+    activate(st, shown[at].key, col <= 4)
+}
+
+/// Keys of the Git view. Returns false for the ones it leaves to the app.
+/// `ch` is the character the key types, or "".
+pub func bool key(mut st: AppState, code: int, ch: string) {
+    if st.ux.git.op != "" {
+        if code == Key::escape() {
+            if !st.ux.git.busy { reset(st) }
+            return true
+        }
+        if st.ux.git.plan.len() > 0 {
+            // Only Ctrl+Y or a click confirms; typing and Enter do nothing.
+            if code == 25 { activate(st, "yes", false); return true }
+            return ch != "" || code == Key::enter()
+        }
+        if st.ux.git.busy { return ch != "" }
+        if code == Key::enter() { write(st, "plan", st.ux.git.op, ""); return true }
+        if code == 22 { field.insert(st.ux.git.message, clipboard.paste().trim().replace("\n", " ")); return true }
+        if field.key(st.ux.git.message, code) { return true }
+        if ch == "" { return false }
+        field.insert(st.ux.git.message, ch)
+        return true
+    }
+    if st.diff.len() == 0 && ch == "n" && st.ux.git.repos.len() > 0 && !st.ux.git.busy {
+        switch_repo(st)
+        return true
+    }
+    if st.diff.len() > 0 || st.git_branch == "" { return false }
+    if code == Key::up() || ch == "k" { select(st, -1) }
+    else if code == Key::down() || ch == "j" { select(st, 1) }
+    else if ch == "c" { start(st, "commit") }
+    else if ch == "p" { start(st, "push") }
+    else if ch == "r" { start(st, "pr") }
+    else if ch == "a" { activate(st, "all", false) }
+    else if ch == "u" { activate(st, "none", false) }
+    else if ch == " " || code == Key::enter() {
+        full = all_rows(st)
+        if st.ux.git.sel < full.len() { activate(st, full[st.ux.git.sel].key, ch == " ") }
+    } else {
+        return false
+    }
+    return true
+}
+
+/// Handles what the harness sent; true when the repository may have changed.
+pub func bool take(mut st: AppState) {
+    if st.harness.git_lines.len() == 0 { return false }
+    incoming = st.harness.git_lines
+    st.harness.git_lines = []
+    for line in incoming {
+        if chat_session.parse_json_string(line, "op") == "repos" {
+            repos.take(st, chat_session.parse_json_string(line, "workspace"), chat_session.parse_json_string(line, "note"), chat_session.parse_json_string(line, "repos"))
+            continue
+        }
+        st.ux.git.busy = false
+        if chat_session.parse_json_string(line, "workspace") != worktrees.chat_dir(st) { continue }
+        op = chat_session.parse_json_string(line, "op")
+        note = chat_session.parse_json_string(line, "note")
+        plan = chat_session.parse_json_string(line, "plan")
+        if note != "" { st.message = note }
+        if plan != "" {
+            // A plan for something already cancelled is not shown.
+            if st.ux.git.op != op { continue }
+            st.ux.git.plan = util.split_lines(plan)
+            st.ux.git.token = chat_session.parse_json_string(line, "token")
+            st.ux.git.note = note
+        } else if line.contains("\"ok\":true") {
+            if op == "commit" || op == "push" || op == "pr" { reset(st) }
+            st.ux.git.note = note
+        } else {
+            // A failed push has no message to go back to; commit and pull request keep theirs.
+            st.ux.git.plan = []
+            st.ux.git.token = ""
+            if op == "push" { st.ux.git.op = "" }
+            st.ux.git.note = "✗ " + note
+        }
+    }
+    return true
+}

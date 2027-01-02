@@ -1,0 +1,77 @@
+// /worktree: an optional git worktree per chat. The harness (tools/agent/worktrees.ts) runs git;
+// here is only which folder the chat on screen works in, for the Git view.
+import { proc_write_line, proc_alive, now_ms } from @std
+import jsonline from "./jsonline.mika"
+import util from "./util.mika"
+import i18n from "./i18n.mika"
+import chat_session from "./chat_session.mika"
+import gitui from "./gitui.mika"
+import { AppState, PANE_EDITOR, VIEW_GIT } from "./state.mika"
+
+pub class State {
+    /// "thread¦folder¦branch" for every chat that has a worktree.
+    rows: string
+    /// The folder the Git view was last read from.
+    seen: string
+}
+
+pub func State worktrees_blank() {
+    return State { rows: "", seen: "" }
+}
+
+/// Where the chat on screen works: its worktree, or the project.
+pub func string chat_dir(st: AppState) {
+    thread = st.ux.hub.thread
+    if thread != "" {
+        for row in util.split_lines(st.ux.wt.rows) {
+            if !util.starts_with(row, thread + "¦") { continue }
+            rest = row.slice(thread.byte_len() + 2, row.byte_len())
+            end = util.find_sub(rest, "¦")
+            if end > 0 { return rest.slice(0, end) }
+        }
+    }
+    return st.workspace
+}
+
+/// `/worktree [list | merge [commit] | remove [discard]] [id]`; false for anything else.
+pub func bool worktree_command(mut st: AppState, text: string) {
+    if text != "/worktree" && !text.starts_with("/worktree ") { return false }
+    h = st.harness.handle
+    if h < 0 || !proc_alive(h) {
+        st.message = i18n.t(st.pt, "The agent process is not running", "O agente não está rodando")
+        return true
+    }
+    // A chat with no message yet gets its id now, so the worktree is its own.
+    if st.ux.hub.thread == "" { st.ux.hub.thread = "t${now_ms()}" }
+    words = text.slice(9, text.byte_len()).trim()
+    _ = proc_write_line(h, "{\"cmd\":\"worktree\",\"words\":\"" + jsonline.escape(words) + "\",\"thread\":\"" + jsonline.escape(st.ux.hub.thread)
+        + "\",\"workspace\":\"" + jsonline.escape(st.workspace) + "\",\"lang\":\"" + (st.pt ? "pt" : "en") + "\"}")
+    return true
+}
+
+/// Handles what the harness sent and notices a change of folder; true when Git has to be read again.
+pub func bool take_worktrees(mut st: AppState) {
+    for line in st.harness.worktree_lines {
+        st.ux.wt.rows = chat_session.parse_json_string(line, "rows")
+        note = chat_session.parse_json_string(line, "note")
+        if note != "" { st.message = note }
+        list = chat_session.parse_json_string(line, "list")
+        if list != "" {
+            mut shown: Vec<string> = []
+            shown.push(i18n.t(st.pt, "← back   WORKTREES", "← voltar   WORKTREES"))
+            for entry in util.split_lines(list) { shown.push(entry) }
+            st.view = VIEW_GIT
+            st.focus_pane = PANE_EDITOR
+            st.diff = shown
+            st.diff_scroll = 0
+        }
+    }
+    if st.harness.worktree_lines.len() > 0 { st.harness.worktree_lines = [] }
+    dir = chat_dir(st)
+    if dir == st.ux.wt.seen { return false }
+    first = st.ux.wt.seen == ""
+    st.ux.wt.seen = dir
+    // A plan made for another folder must not stay armed.
+    gitui.reset(st)
+    return !first
+}

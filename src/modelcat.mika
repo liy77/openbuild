@@ -1,0 +1,52 @@
+// The provider catalog as the harness knows it: built-in, the user's own and models read from /models.
+import providers from "./providers.mika"
+import chat_session from "./chat_session.mika"
+import jsonline from "./jsonline.mika"
+import i18n from "./i18n.mika"
+import util from "./util.mika"
+import { AppState } from "./state.mika"
+import { proc_write_line, proc_alive } from @std
+
+/// /models: asks for the model list of the selected provider.
+pub func void request(mut st: AppState) {
+    if st.catalog.ids.len() == 0 || st.harness.handle < 0 || !proc_alive(st.harness.handle) { return }
+    id = st.catalog.ids[providers.clamp_index(st.provider_sel, st.catalog.ids.len())]
+    st.message = i18n.t(st.pt, "Reading the model list...", "Lendo a lista de modelos...")
+    lang = st.pt ? "pt" : "en"
+    _ = proc_write_line(st.harness.handle, "{\"cmd\":\"providers\",\"lang\":\"" + lang + "\",\"refresh\":\"" + jsonline.escape(id) + "\"}")
+}
+
+/// Replaces the catalog, keeping the provider and model that were picked.
+pub func void tick(mut st: AppState) {
+    line = st.harness.catalog_line
+    if line == "" { return }
+    st.harness.catalog_line = ""
+    mut ids: Vec<string> = []
+    mut labels: Vec<string> = []
+    mut models_csv: Vec<string> = []
+    for row in util.lines_of(chat_session.parse_json_string(line, "rows")) {
+        first = util.find_sub(row, "¦")
+        if first <= 0 { continue }
+        rest = row.slice(first + "¦".byte_len(), row.byte_len())
+        second = util.find_sub(rest, "¦")
+        if second < 0 { continue }
+        ids.push(row.slice(0, first))
+        labels.push(rest.slice(0, second))
+        models_csv.push(rest.slice(second + "¦".byte_len(), rest.byte_len()))
+    }
+    if ids.len() == 0 { return }
+    mut provider = ""
+    mut model = ""
+    if st.catalog.ids.len() > 0 {
+        at = providers.clamp_index(st.provider_sel, st.catalog.ids.len())
+        provider = st.catalog.ids[at]
+        before = providers.models_for(st.catalog, at)
+        if before.len() > 0 { model = before[providers.clamp_index(st.model_sel, before.len())] }
+    }
+    st.catalog = providers.ProviderCatalog { ids: ids, labels: labels, models_csv: models_csv }
+    found = max(util.index_of(ids, provider), 0)
+    st.provider_sel = found
+    st.model_sel = max(util.index_of(providers.models_for(st.catalog, found), model), 0)
+    note = chat_session.parse_json_string(line, "note")
+    if note != "" { st.message = note }
+}
