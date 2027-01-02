@@ -11,6 +11,12 @@ if (-not $Root -or -not (Test-Path "$Root\src\main.mika")) {
 }
 $env:OPENBUILD_ROOT = $Root
 
+# Windows terminals usually leave TERM unset. The TUI still needs ANSI, and a
+# missing TERM made redirected stderr look like a dumb terminal.
+if (-not $env:TERM -or $env:TERM -eq "dumb") {
+    $env:TERM = "xterm-256color"
+}
+
 $callerDir = (Get-Location).ProviderPath
 Push-Location $Root
 try {
@@ -145,18 +151,16 @@ $useNativeExe = $null -ne $nativeExe -and $runBackend -eq "native"
 Stop-OpenBuildLoader $loader
 $loader = $null
 if ($useNativeExe) {
-    # Os erros do app saem em stderr, que sumiria junto com a tela alternativa.
-    $log = Join-Path ([System.IO.Path]::GetTempPath()) "openbuild-error-$PID.log"
+    # Keep stderr on the console. Redirecting it makes the TUI drop every frame
+    # when TERM is unset, and the window stays black.
     $ErrorActionPreference = "Continue"
-    if ($ws -ne "") { & $nativeExe $ws 2> $log } else { & $nativeExe 2> $log }
+    if ($ws -ne "") { & $nativeExe $ws } else { & $nativeExe }
     $code = $LASTEXITCODE
     $e = [char]27
     [Console]::Write("$e[?1049l")
     if ($code -ne 0) {
         Write-Host "OpenBuild fechou com erro (codigo $code)." -ForegroundColor Red
-        Get-Content -LiteralPath $log -Tail 20 -ErrorAction SilentlyContinue | Write-Host
     }
-    Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
 } else {
     Invoke-OpenBuildMikasaRun -Mikasa $mikasa -Workspace $ws -Backend $(if ($runBackend -eq "vm") { "vm" } else { "native" })
 }
